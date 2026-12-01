@@ -56,7 +56,7 @@ export interface Instalment {
 export interface CardStatus extends CardTerms {
   /** Positive = owed. The ledger stores card balances negative. */
   outstanding: D.Dec;
-  /** Next due date, weekend-shifted forward. */
+  /** Next debit date: the due occurrence still to come (dueOccurrence), weekend-shifted forward. */
   nextDue: string | null;
   daysToDue: number | null;
   /** A payment already recorded on or after today -- typically entered when the statement arrives. */
@@ -202,6 +202,24 @@ function shiftToBusinessDay(iso: string): string {
 function onDay(year: number, month: number, day: number): string {
   const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
   return `${year}-${String(month).padStart(2, '0')}-${String(Math.min(day, last)).padStart(2, '0')}`;
+}
+
+/**
+ * The next due occurrence still to be debited: its nominal date (which names the
+ * cycle -- closing date, instalment month) and the business-day shifted debit
+ * date, the first on or after `today`. Starts a month back, because a due day
+ * at the end of a month can be debited in the next one: October 31, 2026 is a
+ * Saturday, so on November 1 the October occurrence is still to come, on the 2nd.
+ */
+export function dueOccurrence(day: number, today: string): { nominal: string; debit: string } {
+  const [y, m] = today.split('-').map(Number) as [number, number];
+  for (let k = -1; k <= 2; k++) {
+    const t = y * 12 + (m - 1) + k;
+    const nominal = onDay(Math.floor(t / 12), (t % 12) + 1, day);
+    const debit = shiftToBusinessDay(nominal);
+    if (debit >= today) return { nominal, debit };
+  }
+  throw new Error(`no due occurrence for day ${day} after ${today}`);
 }
 
 /** The next occurrence of `day`, business-day shifted, strictly after `today`. */
@@ -398,16 +416,21 @@ export function cardStatuses(db: DB, opts: { today?: string; all?: boolean } = {
     .filter((r) => opts.all || (r.lastActivity !== null && r.lastActivity >= cutoff))
     .map((r) => {
       const balance = D.fromMinor(r.initial_balance + r.out_minor + r.in_minor);
-      const nextDue = r.due_day ? nextDueDate(r.due_day, today) : null;
+      // The same occurrence the shortfall reminder uses: the debit date is the
+      // shifted one, the nominal date names the cycle whose instalments are due.
+      // A month-end due day on a weekend is debited early the next month and is
+      // still that month's occurrence until then.
+      const occurrence = r.due_day ? dueOccurrence(r.due_day, today) : null;
+      const nextDue = occurrence?.debit ?? null;
       const plans = allPlans.filter((p) => p.accountId === r.id);
       const instalmentOutstanding = plans.reduce((s, p) => s + p.outstanding, D.ZERO);
       // This period's instalments plus the part of the balance no plan covers.
       // Both halves matter: one card can be all plan, another all non-plan.
       const outstanding = -balance;
-      const dueThisPeriod = nextDue
+      const dueThisPeriod = occurrence
         ? plans.reduce(
             (s, p) =>
-              s + p.schedule.filter((x) => !x.billed && x.dueDate.slice(0, 7) <= nextDue.slice(0, 7)).reduce((a, x) => a + x.amount, D.ZERO),
+              s + p.schedule.filter((x) => !x.billed && x.dueDate.slice(0, 7) <= occurrence.nominal.slice(0, 7)).reduce((a, x) => a + x.amount, D.ZERO),
             D.ZERO,
           )
         : D.ZERO;

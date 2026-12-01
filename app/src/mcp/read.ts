@@ -24,7 +24,7 @@ import { holdingDetails } from '../performance.js';
 import { buildReport } from '../report.js';
 import { forecastByMonth, incomeForecast, incomeReceived, sumBase, unconvertedCurrencies } from '../income.js';
 import { duePosts } from '../recurring.js';
-import { shortfalls } from '../actions.js';
+import { forecastGaps, shortfalls } from '../actions.js';
 import { ledgerHealth as computeHealth } from '../health.js';
 import { checkAssertions, type AssertionCheck } from '../assertions.js';
 import { needSummary } from '../sources.js';
@@ -483,6 +483,7 @@ export function recurringDue(db: DB, args: { days?: number }): ToolResult {
 export function cashForecast(db: DB, args: { days?: number }): ToolResult {
   const days = Math.min(Math.max(1, Math.floor(args.days ?? 30)), 90);
   const s = shortfalls(db, days);
+  const gaps = forecastGaps(db, days);
   const items = s.map((x) => ({
     account: { id: x.accountId, name: x.account },
     currency: x.currency,
@@ -494,15 +495,31 @@ export function cashForecast(db: DB, args: { days?: number }): ToolResult {
     balance_before: amt(x.before),
     worse_later: x.worse ? { date: x.worse.date, extra: amt(x.worse.extra), days: x.worse.days } : null,
   }));
+  const incomplete = gaps.map((g) => ({
+    account: { id: g.accountId, name: g.account },
+    currency: g.currency,
+    card: g.card,
+    date: g.date,
+    days: g.days,
+    amount: amt(g.amount),
+    amount_currency: g.cardCurrency,
+  }));
   return {
-    summary: items.length
-      ? `${items.length} cash account(s) go negative within ${days} days if nothing is done: ` +
-        items.map((i) => `${i.account.name} on ${i.first_negative_date} (needs ${i.top_up_needed} ${i.currency})`).join('; ') + '.'
-      : `No cash account goes negative within ${days} days, counting scheduled bills and future-dated entries.`,
+    summary:
+      (items.length
+        ? `${items.length} cash account(s) go negative within ${days} days if nothing is done: ` +
+          items.map((i) => `${i.account.name} on ${i.first_negative_date} (needs ${i.top_up_needed} ${i.currency})`).join('; ') + '.'
+        : `No cash account goes negative within ${days} days, counting scheduled bills, card autopays and future-dated entries.`) +
+      // In the summary too: an agent reading only that line would otherwise
+      // take "nothing goes negative" as complete.
+      (incomplete.length
+        ? ` Incomplete: ${incomplete.map((g) => `${g.account.name} has a ${g.amount} ${g.amount_currency} debit for ${g.card} on ${g.date} with no rate into ${g.currency}, not counted`).join('; ')}.`
+        : ''),
     data: {
       days,
-      method: 'Today\'s balance of each cash account walked forward through scheduled bills and entries already recorded with a future date. "What happens if you do nothing", not a prediction.',
+      method: 'Today\'s balance of each cash account walked forward through scheduled bills, card autopays (from the card terms, for what is still owed) and entries already recorded with a future date. "What happens if you do nothing", not a prediction.',
       shortfalls: items,
+      incomplete,
     },
   };
 }

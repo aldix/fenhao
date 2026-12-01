@@ -469,5 +469,6 @@
     "other": "Each payment ({n})"
   },
   "{cur} · 依每筆入帳日的匯率換算": "{cur} · converted at each payment's own date",
-  "有配息缺匯率（{pairs}），沒有算進配息與總報酬。": "Some distributions have no FX rate ({pairs}) and are left out of distributions and total return."
+  "有配息缺匯率（{pairs}），沒有算進配息與總報酬。": "Some distributions have no FX rate ({pairs}) and are left out of distributions and total return.",
+  "下一期配息": "Next coupon"
 }

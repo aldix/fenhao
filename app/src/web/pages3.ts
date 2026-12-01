@@ -35,6 +35,7 @@ import { baseCurrency } from '../base-currency.js';
 import { propertyValues, valuations } from '../property.js';
 import { accrual } from '../rates.js';
 import { allStructured, periodCoupon, underlyings } from '../structured.js';
+import { nextCouponDate } from '../risk.js';
 import { holdingDetails, positionDistributions, positionPerformance } from '../performance.js';
 import { compact, esc, legend, lineChart } from './charts.js';
 import { card, note, rowIcon, signClass } from './layout.js';
@@ -1498,6 +1499,14 @@ export function accountPage(db: DB, q: URLSearchParams): string {
 
   // Structured product terms, when this account holds one.
   const sp = allStructured(db).find((x) => x.account_id === id);
+  // The term sheet keeps scheduling coupons after the note is called; nothing
+  // is paid on a position no longer held. Held means principal left as of today,
+  // the same test 結構型商品 uses to drop an exited note -- the terms stay readable.
+  const spNextCoupon = (() => {
+    if (!sp) return null;
+    const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    return (cashBalances(db, today).get(sp.account_id) ?? D.ZERO) > D.ZERO ? nextCouponDate(sp, today) : null;
+  })();
   const spCard = sp
     ? card(
         t('{code} 商品條款', { code: sp.code }),
@@ -1511,6 +1520,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
                <span class="hero-cur">${sp.coupon_frequency === 12 ? t('每月') : sp.coupon_frequency === 4 ? t('每季') : ''}</span></div></div>
            <div><div class="tile-label">${t('本金')}</div>
              <div class="tile-num ${sp.principal_protected ? 'pos' : 'neg'}">${sp.principal_protected ? t('100% 保本') : t('不保本')}</div></div>
+           <div><div class="tile-label">${t('下一期配息')}</div><div class="tile-num">${esc(spNextCoupon ?? '—')}</div></div>
            <div><div class="tile-label">${t('到期')}</div><div class="tile-num">${esc(sp.maturity_date ?? '—')}</div></div>
            <div><div class="tile-label">${t('風險等級')}</div><div class="tile-num">${sp.risk_rating ?? '—'} / 5</div></div>
          </div>` +

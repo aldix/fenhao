@@ -62,6 +62,28 @@ const fail = (msg: string) => {
 };
 const ok = (msg: string) => console.log(`  ✓ ${msg}`);
 
+/** Run `fn` with the clock at 04:00 UTC (noon in Taipei) on `iso`: Date.now() and new Date() only. */
+function withClock<T>(iso: string, fn: () => T): T {
+  const Real = Date;
+  const at = Real.parse(`${iso}T04:00:00Z`);
+  class Fixed extends Real {
+    constructor(...a: unknown[]) {
+      if (a.length === 0) super(at);
+      else if (a.length === 1) super(a[0] as string);
+      else super(...(a as [number, number]));
+    }
+    static override now(): number {
+      return at;
+    }
+  }
+  globalThis.Date = Fixed as DateConstructor;
+  try {
+    return fn();
+  } finally {
+    globalThis.Date = Real;
+  }
+}
+
 function run(title: string, cmd: string, cmdArgs: string[], env: NodeJS.ProcessEnv): string {
   console.log(`\n▸ ${title}`);
   const r = spawnSync(cmd, cmdArgs, { cwd: APP, env, encoding: 'utf8' });
@@ -3360,6 +3382,7 @@ async function main(): Promise<void> {
     await baseCurrency(home, env);
     await englishUi(home, env);
     await loanLinks(home);
+    await cardAutopayShortfall(home);
     await passcodeAuth(home, env);
     await mcpAgents(home, env, base);
     if (/Error|error:/.test(log)) fail(`server logged errors:\n${log}`);
@@ -3693,6 +3716,8 @@ async function structuredCoupons(home: string): Promise<void> {
   const { couponPeriod } = await import('../src/rates.js');
   const { dueCoupons, postCoupon, skipCoupon, listCouponSkips } = await import('../src/coupons.js');
   const { couponCards } = await import('../src/web/pages.js');
+  const pagesFive = await import('../src/web/pages5.js');
+  const { accountPage: accountPageFn } = await import('../src/web/pages3.js');
   const D = await import('../src/decimal.js');
   const before = failures;
   const db = open(join(home, 'structured-coupons.sqlite'));
@@ -3751,6 +3776,61 @@ async function structuredCoupons(home: string): Promise<void> {
     const again = postCoupon(db, { accountId: fcn, couponDate: '2031-02-25', date: '2031-02-27', gross: '900', fee: '0', toAccountId: bank });
     if (again.ok) fail('FCN: the same period posted twice');
 
+    // The next coupon date on 結構型商品 (FCN card, range accrual table) and on
+    // each note's own account page, as of 2031-04-01.
+    withClock('2031-04-01', () => {
+      const { structuredPage } = pagesFive;
+      const html = structuredPage(db);
+      const raTable = html.slice(html.indexOf('區間計息型'));
+      const raRow = raTable.slice(raTable.indexOf('>RA01<'), raTable.indexOf('</tr>', raTable.indexOf('>RA01<')));
+      if (!raRow.includes('2031-06-18')) fail(`結構型商品: range accrual row has no next coupon 2031-06-18: ${raRow.replace(/<[^>]+>/g, ' ').slice(0, 160)}`);
+      if (!/下一期配息<\/div><div class="tile-num ?">[^<]*<span class="hero-cur">2031-04-25/.test(html)) fail('結構型商品: FCN card lost its next coupon date');
+      for (const [id, date] of [[ra, '2031-06-18'], [fcn, '2031-04-25']] as const) {
+        const page = accountPageFn(db, new URLSearchParams({ id: String(id) }));
+        if (!page.includes(`<div class="tile-label">下一期配息</div><div class="tile-num">${date}</div>`)) fail(`account ${id}: no 下一期配息 ${date} on the terms card`);
+      }
+    });
+    // The account tile only while the note is held, in a ledger of its own:
+    // quarterly notes from 2031-03-15 to 2032-03-15, funded with 1,000.
+    // Called in full on 03-20 -> —; half redeemed -> still the date; no first
+    // coupon date -> —; matured (as of 2032-04-01) -> —.
+    {
+      const tdb = open(join(home, 'structured-tile.sqlite'));
+      try {
+        initDatabase(tdb, { base: 'TWD' });
+        const acc = (name: string, assetClass: string) => {
+          const x = saveAccount(tdb, { name, currency: 'USD', assetClass, initialBalance: '0' });
+          if (!x.ok || !x.id) throw new Error(x.error);
+          return x.id;
+        };
+        const tbank = acc('Tile bank', 'cash');
+        const note = (code: string, firstCouponDate?: string) => {
+          const id = acc(`Tile ${code}`, 'structured');
+          const x = saveStructured(tdb, { accountId: id, code, name: `Tile ${code}`, kind: 'other', currency: 'USD', notional: '1000', couponRate: '4', couponFrequency: '4', maturityDate: '2032-03-15', issueDate: '2030-12-15', ...(firstCouponDate ? { firstCouponDate } : {}) } as Parameters<typeof saveStructured>[1]);
+          if (!x.ok) throw new Error(`terms ${code}: ${x.error}`);
+          const f = addEntry(tdb, { date: '2030-12-15', type: 'transfer', accountId: tbank, toAccountId: id, amount: '1000' });
+          if (!f.ok) throw new Error(f.error);
+          return id;
+        };
+        const back = (id: number, amount: string) => {
+          const x = addEntry(tdb, { date: '2031-03-20', type: 'transfer', accountId: id, toAccountId: tbank, amount });
+          if (!x.ok) throw new Error(x.error);
+        };
+        const called = note('CL01', '2031-03-15');
+        back(called, '1000');
+        const partial = note('PR01', '2031-03-15');
+        back(partial, '500');
+        const undated = note('ND01');
+        const tile = (id: number) =>
+          /<div class="tile-label">下一期配息<\/div><div class="tile-num">([^<]*)<\/div>/.exec(accountPageFn(tdb, new URLSearchParams({ id: String(id) })))?.[1];
+        const got = withClock('2031-04-01', () => [tile(called), tile(partial), tile(undated)]);
+        if (JSON.stringify(got) !== JSON.stringify(['—', '2031-06-15', '—'])) fail(`account tile 2031-04-01 (called, half redeemed, no first date): ${JSON.stringify(got)}`);
+        const late = withClock('2032-04-01', () => tile(partial));
+        if (late !== '—') fail(`account tile after maturity: ${late}`);
+      } finally {
+        tdb.close();
+      }
+    }
     const r = due('2031-06-20').find((c) => c.accountId === ra && c.date === '2031-06-18');
     if (!r || D.format(r.amount, 2) !== '540.00' || !r.note || r.sweepAccountId !== other)
       fail(`range accrual 2031-06-18: ${JSON.stringify(r && { ...r, amount: D.format(r.amount, 2) })}`);
@@ -4242,6 +4322,246 @@ async function baseCurrency(home: string, env: NodeJS.ProcessEnv): Promise<void>
 }
 
 /** A loan follows its liability account through a rename (migration 6): /loans and the 3-leg posting. */
+/**
+ * A card that pays itself from a bank account, set only on 信用卡 (autopay, pay
+ * from, due day), warns before the debit takes the bank below zero -- with no
+ * 週期收支 and no pre-entered payment. Dated from the real today, like the walk.
+ * Invented round amounts: bank 1,000, card owes 20,000, short 19,000 on the due day.
+ *
+ *   - Payments only lower what is owed: the previous debit landing a day late,
+ *     a token 500 yesterday (still 17,500 short), the rest paid (nothing).
+ *   - Only this occurrence's coverage counts: a transfer or a 週期收支 into the
+ *     card dated weeks after the due day leaves the warning and its amount alone;
+ *     one on the due day is the flow (full) or comes off the estimate (partial).
+ *   - A closing day uses the statement: purchases after it are not this debit.
+ *   - Autopay off says nothing.
+ *   - A USD card paid from a TWD bank: no rate is a gap, not a shortfall of the
+ *     wrong size (and shown on 總覽 and in the MCP forecast); at 30 it is 3,000.
+ */
+async function cardAutopayShortfall(home: string): Promise<void> {
+  console.log('\n▸ card autopay shortfall');
+  const { open } = await import('../src/db.js');
+  const { initDatabase } = await import('../src/init.js');
+  const { saveAccount } = await import('../src/accounts.js');
+  const { addEntry } = await import('../src/entry.js');
+  const { saveBill } = await import('../src/recurring.js');
+  const { saveCard, nextDueDate, dueOccurrence } = await import('../src/cards.js');
+  const { shortfalls, forecastGaps, pendingActions } = await import('../src/actions.js');
+  const { cashForecast } = await import('../src/mcp/read.js');
+  const D = await import('../src/decimal.js');
+  const day = (n: number) => new Date(Date.now() + n * 86400_000).toISOString().slice(0, 10);
+  const offset = (iso: string, n: number) => new Date(Date.parse(iso) + n * 86400_000).toISOString().slice(0, 10);
+  const today = day(0);
+  const dueDay = Math.min(28, Number(day(10).slice(8)));
+  const due = dueOccurrence(dueDay, today).debit;
+  const previousDue = nextDueDate(dueDay, offset(due, -35));
+  let n = 0;
+  const fresh = (opts: { autopay?: boolean; currency?: string; owed?: string; closingDay?: number } = {}) => {
+    const db = open(join(home, `card-autopay-${++n}.sqlite`));
+    initDatabase(db, { base: 'TWD' });
+    const id = (name: string, assetClass: string, currency = 'TWD', initialBalance = '0') => {
+      const r = saveAccount(db, { name, currency, assetClass, initialBalance });
+      if (!r.ok || !r.id) throw new Error(r.error);
+      return r.id;
+    };
+    const ids = { bank: id('Bank', 'cash', 'TWD', '1000'), other: id('Other bank', 'cash', opts.currency ?? 'TWD', '100000'), card: id('Example Card', 'credit', opts.currency ?? 'TWD') };
+    const add = (input: Parameters<typeof addEntry>[1]) => {
+      const r = addEntry(db, input);
+      if (!r.ok) throw new Error(r.error);
+    };
+    add({ date: day(-10), type: 'expense', accountId: ids.card, amount: opts.owed ?? '20000' });
+    const c = saveCard(db, { accountId: ids.card, dueDay, closingDay: opts.closingDay ?? null, payFromId: ids.bank, autopay: opts.autopay ?? true });
+    if (!c.ok) throw new Error(c.error);
+    const pay = (date: string, amount: string, from = ids.other) => add({ date, type: 'transfer', accountId: from, toAccountId: ids.card, amount });
+    return { db, ids, add, pay };
+  };
+  const bankShort = (db: import('../src/db.js').DB, bank: number) => shortfalls(db).find((x) => x.accountId === bank);
+  const expect = (what: string, db: import('../src/db.js').DB, bank: number, short: string | null, opts: { autopay?: boolean; trigger?: string } = {}) => {
+    const s = bankShort(db, bank);
+    const got = s ? `${D.toString(s.short, 2)} on ${s.date}${opts.trigger !== undefined ? ` (${D.toString(s.triggerAmount, 2)})` : ''}` : 'none';
+    const want = short === null ? 'none' : `${short} on ${due}${opts.trigger !== undefined ? ` (${opts.trigger})` : ''}`;
+    if (got !== want) fail(`${what}: ${got}, want ${want}`);
+    if (s && opts.autopay !== undefined && s.trigger.includes('自動扣繳') !== opts.autopay) fail(`${what}: trigger 「${s.trigger}」`);
+  };
+
+  {
+    const { db, ids, pay } = fresh();
+    try {
+      expect('card terms only', db, ids.bank, '19000.00', { autopay: true, trigger: '-20000.00' });
+      if (!bankShort(db, ids.bank)!.trigger.includes('Example Card') || !bankShort(db, ids.bank)!.trigger.includes('沒有結帳日')) fail('the estimate does not say what it is');
+      pay(offset(previousDue, 1) < today ? offset(previousDue, 1) : day(-1), '1000');
+      expect('previous debit a day late', db, ids.bank, '18000.00');
+      pay(day(-1), '500');
+      expect('token payment yesterday', db, ids.bank, '17500.00');
+      pay(day(-1), '18500');
+      expect('paid in full', db, ids.bank, null);
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const { db, ids, pay } = fresh();
+    try {
+      pay(offset(due, 35), '10');
+      expect('a transfer weeks after the due day', db, ids.bank, '19000.00', { autopay: true, trigger: '-20000.00' });
+      const b = saveBill(db, { type: 'transfer', accountId: ids.other, toAccountId: ids.card, amount: '10', nextDate: offset(due, 35), frequency: 'monthly' });
+      if (!b.ok) throw new Error(b.error);
+      expect('a 週期收支 starting weeks after the due day', db, ids.bank, '19000.00', { autopay: true, trigger: '-20000.00' });
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const { db, ids, pay } = fresh();
+    try {
+      pay(due, '20000', ids.bank);
+      expect('pre-entered payment', db, ids.bank, '19000.00', { autopay: false });
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const { db, ids, pay } = fresh();
+    try {
+      pay(due, '5000', ids.bank);
+      const autopay = shortfalls(db).find((x) => x.accountId === ids.bank);
+      expect('pre-entered partial payment', db, ids.bank, '19000.00');
+      if (!autopay) fail('pre-entered partial payment: no shortfall');
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const { db, ids } = fresh();
+    try {
+      const b = saveBill(db, { type: 'transfer', accountId: ids.bank, toAccountId: ids.card, amount: '20000', nextDate: due, frequency: 'monthly' });
+      if (!b.ok) throw new Error(b.error);
+      expect('週期收支 into the card on the due day', db, ids.bank, '19000.00', { autopay: false });
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const closingDay = Math.min(28, Number(day(-3).slice(8)));
+    const { db, ids, add } = fresh({ closingDay });
+    try {
+      add({ date: day(-1), type: 'expense', accountId: ids.card, amount: '3000' });
+      expect('closing day: purchases after it are not this debit', db, ids.bank, '19000.00', { trigger: '-20000.00' });
+      if (!bankShort(db, ids.bank)!.trigger.includes('結帳的欠款')) fail(`closing day label: ${bankShort(db, ids.bank)!.trigger}`);
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const { db, ids } = fresh({ autopay: false });
+    try {
+      expect('autopay off', db, ids.bank, null);
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const { db, ids } = fresh({ currency: 'USD', owed: '100' });
+    try {
+      expect('USD card, no rate', db, ids.bank, null);
+      const g = forecastGaps(db);
+      if (g.length !== 1 || g[0]!.accountId !== ids.bank || D.toString(g[0]!.amount, 2) !== '100.00' || g[0]!.cardCurrency !== 'USD' || g[0]!.date !== due)
+        fail(`USD card, no rate: gaps ${JSON.stringify(g.map((x) => ({ ...x, amount: D.toString(x.amount, 2) })))}`);
+      if (pendingActions(db).gaps.length !== 1 || pendingActions(db).empty) fail('USD card, no rate: not on the action card');
+      const f = cashForecast(db, {});
+      if (!/Incomplete: Bank has a 100(\.00)? USD debit/.test(f.summary) || (f.data as { incomplete: unknown[] }).incomplete.length !== 1) fail(`USD card, no rate: MCP forecast ${f.summary}`);
+      db.prepare("INSERT INTO fx_rates (date, base, quote, rate, source) VALUES (?, 'USD', 'TWD', '30', 'synthetic:card-autopay')").run(day(-1));
+      expect('USD card at 30', db, ids.bank, '2000.00', { trigger: '-3000.00' });
+      if (forecastGaps(db).length) fail('USD card at 30: still a gap');
+    } finally {
+      db.close();
+    }
+  }
+  // The closing-day cycle on a fixed clock (2026, Dec 20 is a Sunday so the debit is the 21st):
+  // bank 500, card closes on the 5th, due on the 20th.
+  const { saveInstalment, cardStatuses } = await import('../src/cards.js');
+  const { cardsPage } = await import('../src/web/pages4.js');
+  const cycle = (name: string, closingDay = 5, dueDay = 20) => {
+    const db = open(join(home, `card-cycle-${name}.sqlite`));
+    initDatabase(db, { base: 'TWD' });
+    const bank = saveAccount(db, { name: 'Bank', currency: 'TWD', assetClass: 'cash', initialBalance: '500' }).id!;
+    const card = saveAccount(db, { name: 'Cycle Card', currency: 'TWD', assetClass: 'credit' }).id!;
+    if (!saveCard(db, { accountId: card, closingDay, dueDay, payFromId: bank, autopay: true }).ok) throw new Error('card terms');
+    const spend = (date: string, amount: string) => {
+      const r = addEntry(db, { date, type: 'expense', accountId: card, amount });
+      if (!r.ok) throw new Error(r.error);
+    };
+    const plan = (purchaseDate: string, original: string, firstDueDate: string) => {
+      const r = saveInstalment(db, { accountId: card, purchaseDate, original, periods: 3, firstDueDate });
+      if (!r.ok) throw new Error(r.error);
+    };
+    return { db, bank, spend, plan };
+  };
+  const cycleShort = (what: string, at: string, db: import('../src/db.js').DB, bank: number, short: string, label: RegExp, on = '2026-12-21') =>
+    withClock(at, () => {
+      const s = shortfalls(db).find((x) => x.accountId === bank);
+      const got = s ? `${D.toString(s.short, 2)} on ${s.date}` : 'none';
+      if (got !== `${short} on ${on}` || !label.test(s!.trigger)) fail(`${what}: ${got} 「${s?.trigger}」, want ${short} on ${on} ${label}`);
+    });
+  {
+    const { db, bank, spend, plan } = cycle('a');
+    try {
+      spend('2026-11-28', '2000');
+      cycleShort('Dec 1, before the Dec 5 closing', '2026-12-01', db, bank, '1500.00', /估計：2026-12-05 結帳前/);
+      cycleShort('Dec 8, after the Dec 5 closing', '2026-12-08', db, bank, '1500.00', /2026-12-05 結帳的欠款/);
+      spend('2026-12-07', '6000');
+      plan('2026-12-07', '6000', '2027-01-20');
+      cycleShort('Dec 8, plan bought after the closing', '2026-12-08', db, bank, '1500.00', /2026-12-05 結帳的欠款/);
+    } finally {
+      db.close();
+    }
+  }
+  {
+    const { db, bank, spend, plan } = cycle('b');
+    try {
+      spend('2026-11-28', '2000');
+      spend('2026-11-20', '3000');
+      plan('2026-11-20', '3000', '2026-12-20');
+      cycleShort('Dec 8, plan bought before the closing: one period of 1,000', '2026-12-08', db, bank, '2500.00', /2026-12-05 結帳的欠款/);
+    } finally {
+      db.close();
+    }
+  }
+  {
+    // Due on the 31st, closing on the 15th: October 31, 2026 is a Saturday, so its
+    // debit is November 2. One period of the plan (1,000) against a bank of 500,
+    // seen before the weekend and on the Sunday in between.
+    const { db, bank, spend, plan } = cycle('c', 15, 31);
+    try {
+      spend('2026-10-10', '3000');
+      plan('2026-10-10', '3000', '2026-10-31');
+      cycleShort('Oct 30, debit shifted into November', '2026-10-30', db, bank, '500.00', /2026-10-15 結帳的欠款/, '2026-11-02');
+      cycleShort('Nov 1, the October occurrence still ahead', '2026-11-01', db, bank, '500.00', /2026-10-15 結帳的欠款/, '2026-11-02');
+      cycleShort('Nov 2, the debit day itself', '2026-11-02', db, bank, '500.00', /2026-10-15 結帳的欠款/, '2026-11-02');
+      cycleShort('Nov 3, on to the November occurrence', '2026-11-03', db, bank, '1500.00', /估計：2026-11-15 結帳前/, '2026-11-30');
+      // The card page reads the same occurrence: its date and 下次應繳, in the
+      // status and in the rendered row.
+      for (const [at, date, amount] of [
+        ['2026-10-30', '2026-11-02', '1,000'],
+        ['2026-11-01', '2026-11-02', '1,000'],
+        ['2026-11-02', '2026-11-02', '1,000'],
+        ['2026-11-03', '2026-11-30', '2,000'],
+      ] as const)
+        withClock(at, () => {
+          const c = cardStatuses(db, { all: true }).find((x) => x.name === 'Cycle Card');
+          const html = cardsPage(db, new URLSearchParams());
+          const row = html.slice(html.indexOf('Cycle Card'), html.indexOf('</tr>', html.indexOf('Cycle Card')));
+          const got = `${c?.nextDue} ${c?.nextPayment === null || c?.nextPayment === undefined ? '—' : D.format(c.nextPayment, 0)}`;
+          if (got !== `${date} ${amount}` || !row.includes(`<b>${date}</b>`) || !row.includes(`<b>${amount}</b>`))
+            fail(`card page on ${at}: ${got}, want ${date} ${amount} (row has date ${row.includes(`<b>${date}</b>`)}, amount ${row.includes(`<b>${amount}</b>`)})`);
+        });
+    } finally {
+      db.close();
+    }
+  }
+  ok(`due ${due}: short 19,000 from the card terms alone; payments lower what is owed (late debit, token, full); later transfers and 週期收支 cancel nothing, ones on the due day are not counted twice; closing day uses the statement; autopay off; USD without a rate is a gap (總覽, MCP), at 30 it is 3,000; closing-day cycle by due date (Dec 1 estimate, Dec 8 statement 1,500), a plan bought after the closing leaves it alone, one bought before bills one period; a month-end due day shifted into the next month is still its own occurrence and month (500 on Nov 2, seen Oct 30, Nov 1 and Nov 2; Nov 30 from Nov 3), and the card page shows the same date and 下次應繳 (Nov 2 1,000 through Nov 2, Nov 30 2,000 on Nov 3)`);
+}
+
 async function loanLinks(home: string): Promise<void> {
   console.log('\n▸ loan links');
   const { open } = await import('../src/db.js');

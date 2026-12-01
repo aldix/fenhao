@@ -107,13 +107,14 @@ export function structuredPage(db: DB, q?: URLSearchParams): string {
     ? card(
         t('區間計息型（保本）'),
         table(
-          [t('商品'), t('本金'), t('說明')],
+          [t('商品'), t('本金'), t('下一期配息'), t('說明')],
           r.rangeAccruals.map((x) => [
             `<a href="/account?id=${x.product.account_id}">${esc(x.product.code)}</a> <a class="tiny" href="/structured/edit?account=${x.product.account_id}">${t('修改條款')}</a>`,
             `${money(x.principal)} ${esc(x.product.currency)}`,
+            x.nextCoupon ? `<span class="nb">${esc(x.nextCoupon)}</span>` : '<span class="dim">—</span>',
             clip(x.product.coupon_condition ?? '', 40),
           ]),
-          ['', 'r', ''],
+          ['', 'r', '', ''],
         ),
         t('本金到期 100% 返還，風險在配息，不在股價'),
       )

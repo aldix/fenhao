@@ -90,6 +90,22 @@ amount is what the shortfall warnings and the 過帳 form use, and it changes ev
 alone it keeps last month's. Reading a statement updates the occurrence due for it -- the one
 whose next date falls after the closing date and at most a week past the due date:
 
+A card with no such 週期收支 still warns: when its terms on 信用卡 say autopay, a pay-from
+bank account and a due day, the shortfall warnings debit that account on the next due day for
+what is still owed for it. The nominal due date names the cycle (closing date, instalment
+month); the debit lands on it shifted past a weekend, which for a due day at the end of a month
+can be early the next month and is still that month's occurrence. With a closing day, the cycle is the one that due date settles,
+closing on the last closing date before it. Once that date has passed the amount is the
+statement: the balance at the closing less what has been paid into the card since. Before it,
+or with no closing day, it is an estimate, everything owed today, and the warning says so.
+Instalment periods after that due month come off, for plans bought by the date the balance is
+taken; a plan bought after the closing was never in it. Payments already made only lower the amount: a partial one leaves the rest due. Payments
+into the card entered after today and 週期收支 occurrences into it, up to a week past the due
+day, are already on the timeline and come off; later ones belong to a later due day. A card in
+another currency with no rate into the bank's is not counted at the wrong size: 總覽 and the
+MCP cash forecast say that account's forecast is incomplete.
+
+
 - autopays into one card only: that one takes 本期應繳, less what scheduled payments already
   credited to the printed cards in the period. A card that a scheduled payment reached this
   period counts as paid on its own, even when that schedule has since been edited to pay

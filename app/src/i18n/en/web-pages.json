@@ -506,5 +506,6 @@
   " · 提前出場那一期按天數比例，請照銀行入帳金額改": " · An early-exit period is prorated by days: enter what the bank paid",
   "跳過的配息": "Skipped note coupons",
   "<b>已過帳</b>：寫了 {n} 筆。配息、稅費、撥款各一列。": "<b>Posted</b>: {n} rows written. One each for the coupon, tax and transfer.",
-  "當時還沒有報價，用最早的 {date} 報價往回推估": "No quote yet at the time: valued at the earliest quote, from {date}"
+  "當時還沒有報價，用最早的 {date} 報價往回推估": "No quote yet at the time: valued at the earliest quote, from {date}",
+  "<b>{account}</b> 的預估不完整：{date} 要扣「{card}」{amount} {cardCurrency}，沒有匯率換成 {currency}": "<b>{account}</b> forecast incomplete: “{card}” debits {amount} {cardCurrency} on {date}, with no rate into {currency}"
 }

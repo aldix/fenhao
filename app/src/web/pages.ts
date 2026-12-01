@@ -316,6 +316,17 @@ export function dashboard(db: DB, q?: URLSearchParams): string {
           s.days <= 2,
         );
       }),
+      // A debit the walk could not convert is not a debit of zero: the account's
+      // forecast is incomplete, and that is said rather than left out.
+      ...act.gaps.map((g) =>
+        line(
+          `/cards`,
+          t('<b>{account}</b> 的預估不完整：{date} 要扣「{card}」{amount} {cardCurrency}，沒有匯率換成 {currency}', {
+            account: esc(g.account), date: esc(g.date.slice(5)), card: esc(g.card), amount: money(g.amount), cardCurrency: esc(g.cardCurrency), currency: esc(g.currency),
+          }),
+          g.days <= 2,
+        ),
+      ),
       ...(act.bills.length
         ? (() => {
             const late = act.bills.filter((b) => b.days <= 0);

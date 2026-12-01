@@ -2,5 +2,8 @@
   "已登記的交易": "Entered transaction",
   "轉出至 {account}": "Transfer to {account}",
   "已登記的轉入": "Entered transfer in",
-  "目前就已經是負的": "Already negative now"
+  "目前就已經是負的": "Already negative now",
+  "{card} 自動扣繳（{date} 結帳的欠款）": "{card} autopay (owed at the {date} closing)",
+  "{card} 自動扣繳（估計：{date} 結帳前的帳上欠款）": "{card} autopay (estimate: balance owed before the {date} closing)",
+  "{card} 自動扣繳（估計：帳上欠款，沒有結帳日）": "{card} autopay (estimate: balance owed, no closing day)"
 }

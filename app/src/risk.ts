@@ -53,7 +53,8 @@ export interface Exposure {
 
 export interface StructuredRisk {
   notes: NoteRisk[];
-  rangeAccruals: Array<{ product: StructuredProduct; principal: D.Dec; rate: D.Dec | null }>;
+  /** `nextCoupon` is the date only: the amount depends on days not yet observed. */
+  rangeAccruals: Array<{ product: StructuredProduct; principal: D.Dec; rate: D.Dec | null; nextCoupon: string | null }>;
   stress: StressRow[];
   exposure: Exposure[];
   totalPrincipalBase: D.Dec;
@@ -108,7 +109,7 @@ export function structuredRisk(db: DB, shocks = [0, -0.1, -0.2, -0.3, -0.4]): St
     if (rate) totalPrincipalBase += D.mul(principal, rate);
     else unconverted.add(p.currency);
     if (p.kind !== 'fcn') {
-      rangeAccruals.push({ product: p, principal, rate });
+      rangeAccruals.push({ product: p, principal, rate, nextCoupon: nextCouponDate(p, today) });
       continue;
     }
     const us = underlyings(db, p, p.observation_start ?? p.issue_date ?? '2100-01-01');
