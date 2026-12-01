@@ -1,0 +1,18 @@
+{
+  "_comment": "Ties distributions paid into a bank account back to the holding that produced them, for holdings the ledger cannot tag by itself. commentRules match on the transaction comment; rules match on account + category + amount band.",
+  "commentRules": [
+    { "holding": "Example Private Co", "comments": ["Example Private Co dividend"], "note": "Paid into Example Bank USD" }
+  ],
+  "rules": [
+    {
+      "holding": "Policy_Example Life",
+      "account": "Example Bank USD",
+      "min": "50",
+      "max": "150",
+      "uncategorisedOnly": false,
+      "categories": ["Investment income:Dividends"],
+      "from": "2020-01-01",
+      "note": "Monthly payout from the policy"
+    }
+  ]
+}

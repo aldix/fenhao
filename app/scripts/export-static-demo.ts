@@ -1,0 +1,156 @@
+/** Local-only static export. Always build a fresh synthetic ledger, never accept one. */
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:http';
+import { routePaths, entityUrls } from './crawl-paths.js';
+
+const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
+/** The first story snapshot: the missing TWD 99 purchase. Public links point here. */
+const ENTRY = 'statement-demo.html';
+const args = process.argv.slice(2);
+const check = args.includes('--check');
+const prefix = args.includes('--base-path') ? args[args.indexOf('--base-path') + 1]! : '/fenhao-demo/';
+if (!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(prefix)) throw new Error('Use a base path such as / or /fenhao-demo/');
+
+async function main(): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), 'fenhao-static-'));
+  const home = mkdtempSync(join(tmpdir(), 'fenhao-story-'));
+  const controller = new AbortController();
+  const localFetch: typeof fetch = (input, init) => fetch(input, { ...init, signal: controller.signal });
+  let server: ReturnType<typeof spawn> | undefined;
+  const staticServers = new Set<ReturnType<typeof createServer>>();
+  let complete = false;
+  let interrupted = false;
+  let cleaning: Promise<void> | undefined;
+  const cleanup = () => cleaning ??= (async () => {
+    controller.abort();
+    for (const s of staticServers) {
+      s.closeAllConnections();
+      await new Promise<void>(resolve => s.close(() => resolve()));
+    }
+    if (server?.pid && server.exitCode === null && server.signalCode === null) {
+      const child = server;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => child.kill('SIGKILL'), 2000);
+        child.once('exit', () => { clearTimeout(timer); resolve(); });
+        child.kill('SIGTERM');
+      });
+    }
+    rmSync(home, { recursive: true, force: true });
+    if (!complete || interrupted || check) rmSync(root, { recursive: true, force: true });
+  })();
+  const onInterrupt = () => { interrupted = true; void cleanup().then(() => process.exit(130)); };
+  const onTerminate = () => { interrupted = true; void cleanup().then(() => process.exit(143)); };
+  process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate);
+  try {
+    const env: NodeJS.ProcessEnv = { ...process.env, FENHAO_OFFLINE: '1', HOST: '127.0.0.1' };
+    for (const key of ['LEDGER_HOME', 'LEDGER_DB', 'BACKUP_DIR', 'LEDGER_PASSCODE']) delete env[key];
+    const { buildStatementStory } = await import('./demo-statement.js');
+    await buildStatementStory(home);
+    const story = JSON.parse(readFileSync(join(home, 'story.json'), 'utf8')) as { accountId: number; last4: string; file: string; category: string };
+    // PORT=0: the server binds a free port itself and prints it. Reserving one
+    // here and handing it over left a window in which another process could take it.
+    server = spawn(process.execPath, ['--import', 'tsx', 'src/web/server.ts'], { cwd: APP, env: { ...env, LEDGER_HOME: home, PORT: '0' }, stdio: 'pipe' });
+    let log = '';
+    server.stdout?.on('data', b => { log += String(b); });
+    server.stderr?.on('data', b => { log += String(b); });
+    let port = 0;
+    for (let attempt = 0; ; attempt++) {
+      port ||= Number(/http:\/\/localhost:(\d+)/.exec(log)?.[1] ?? 0);
+      if (port) {
+        try { const response = await localFetch(`http://127.0.0.1:${port}`); if (response.status === 200) break; } catch { /* booting */ }
+      }
+      if (attempt >= 100 || server.exitCode !== null) throw new Error(`Local demo did not start: ${log}`);
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    const base = `http://127.0.0.1:${port}`;
+    console.log(`Static capture ready: ${JSON.stringify({ root, home, port, pid: server.pid })}`);
+    const selected = new Set(['/', '/accounts', '/portfolio', '/curve', '/allocation', '/spending', '/report', '/cards', '/health']);
+    const paths = [...routePaths().filter(p => selected.has(p)), ...(await entityUrls(join(home, 'ledger.sqlite'))).filter(p => p.startsWith('/account?id='))];
+    if (paths.filter(p => selected.has(p)).length !== selected.size) throw new Error('A selected route is missing');
+    const raw = join(home, 'static-source'); mkdirSync(raw);
+    const pages: Array<{ url: string; source: string; file: string }> = [];
+    // Pages a README or post may link to keep their name when captures are added.
+    const STABLE: Record<string, string> = { '/': 'index.html', '/story/before': ENTRY };
+    async function capture(url: string, request = url): Promise<void> {
+      const response = await localFetch(base + request, { redirect: 'error' });
+      if (response.status !== 200) throw new Error(`Capture ${url}: ${response.status}`);
+      const html = await response.text();
+      if (/\b(?:NaN|Infinity)\b/.test(html)) throw new Error(`Invalid figure on ${url}`);
+      const file = STABLE[url] ?? `page-${pages.length}.html`;
+      const source = join(raw, file); writeFileSync(source, html);
+      pages.push({ url, source, file });
+    }
+    for (const path of paths) await capture(path);
+    const upload = new FormData();
+    upload.append('file', new Blob([readFileSync(join(home, story.file))]), story.file);
+    upload.append('account', String(story.accountId));
+    const response = await localFetch(base + '/import/statement/upload', { method: 'POST', redirect: 'manual', body: upload });
+    const location = response.headers.get('location') ?? '';
+    const sid = /s=([0-9a-f]{16})/.exec(location)?.[1];
+    if (response.status !== 303 || !sid) throw new Error('Story upload failed');
+    await capture('/story/before', location);
+    const committed = await localFetch(base + '/import/statement/commit', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ s: sid, [`acct_${story.last4}`]: String(story.accountId), take: '2', cat_2: story.category }) });
+    const done = committed.headers.get('location') ?? '';
+    const batch = /done=(\d+)/.exec(done)?.[1];
+    if (committed.status !== 303 || !batch) throw new Error('Story commit failed');
+    await capture('/story/after', done);
+    const undone = await localFetch(base + '/import/statement/undo', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ batch, back: location }) });
+    const undoneAt = undone.headers.get('location') ?? '';
+    if (undone.status !== 303 || !/undone=/.test(undoneAt)) throw new Error('Story undo failed');
+    // The page the undo lands on, with its 「已撤銷第 1 批」, not a plain re-view.
+    await capture('/story/undone', undoneAt);
+    // Export no runtime code, manifests, ledger files, passwords, staging or audit logs.
+    const css = readFileSync(join(APP, 'src/web/static/app.css'), 'utf8');
+    if (/@import|url\s*\(/i.test(css)) throw new Error('Review stylesheet resource references before export');
+    for (const exportPrefix of check ? ['/', '/fenhao-demo/'] : [prefix]) {
+      const output = join(root, exportPrefix.slice(1)); mkdirSync(join(output, 'assets'), { recursive: true });
+      writeFileSync(join(output, 'assets/app.css'), css + '\n/* Static export only: retain navigation layout without active links. */\na[aria-disabled]{opacity:.45;cursor:default}\n.demo-nav{display:flex;flex-wrap:wrap;gap:8px 12px}\n.demo-nav a{text-decoration:underline}\n');
+      const manifest = join(raw, 'manifest.json'); writeFileSync(manifest, JSON.stringify({ output, prefix: exportPrefix, pages, exportedAt: new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC' }));
+      const converted = spawnSync('python3', ['-I', '-E', 'scripts/static-demo-html.py', manifest], { cwd: APP, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8' } });
+      if (converted.status !== 0) throw new Error(converted.stderr || converted.stdout);
+      console.log(converted.stdout.trim());
+      // Serve exactly the generated files to verify browser-style absolute subpath URLs.
+      const files = new Map(pages.map(p => [exportPrefix + p.file, join(output, p.file)]));
+      files.set(exportPrefix + 'assets/app.css', join(output, 'assets/app.css'));
+      const staticServer = createServer((req, res) => {
+        const file = files.get(req.url ?? '');
+        if (req.method !== 'GET' || !file) { res.writeHead(404); res.end(); return; }
+        res.end(readFileSync(file));
+      });
+      staticServers.add(staticServer);
+      await new Promise<void>(resolve => staticServer.listen(0, '127.0.0.1', resolve));
+      try {
+        const a = staticServer.address(); if (!a || typeof a === 'string') throw new Error('No static port');
+        for (const url of files.keys()) {
+          if ((await localFetch(`http://127.0.0.1:${a.port}${url}`)).status !== 200) throw new Error(`Broken static URL: ${url}`);
+        }
+        // A reader landing on the stable entry walks the story through the banner
+        // links alone, and the difference they see goes 99 → 0 → 99.
+        let at = exportPrefix + ENTRY;
+        for (const [n, link, difference] of [[1, '2. 補記後對上', '99'], [2, '3. 撤銷', '0'], [3, '', '99']] as const) {
+          const response = await localFetch(`http://127.0.0.1:${a.port}${at}`);
+          const html = await response.text();
+          if (response.status !== 200 || !html.includes(`第 ${n} 張（共 3 張）`)) throw new Error(`${at} is not story snapshot ${n}`);
+          const shown = /<div class="tile-label">差額<\/div><div class="tile-num [a-z]+">([^<]+)<\/div>/.exec(html)?.[1];
+          if (shown !== difference) throw new Error(`Snapshot ${n} shows difference ${shown}, expected ${difference}`);
+          if (!link) break;
+          const next = new RegExp(`<div class="demo-nav">.*?<a href="([^"]+)">${link}</a>`).exec(html)?.[1];
+          if (!next || !files.has(next)) throw new Error(`Snapshot ${n} has no banner link to ${link}`);
+          at = next;
+        }
+      } finally { await new Promise<void>((resolve, reject) => staticServer.close(e => e ? reject(e) : resolve())); staticServers.delete(staticServer); }
+    }
+    writeFileSync(join(root, '.nojekyll'), '');
+    writeFileSync(join(root, 'README.txt'), 'Synthetic Fenhao static demo. No ledger or server required. Serve this directory locally. No publication has occurred.\n');
+    complete = true;
+    console.log(check ? 'Root and subpath static exports passed; artifacts will be removed.' : `Static demo root: ${root}\nLocal preview: python3 -m http.server 4400 --bind 127.0.0.1 --directory '${root}'\nOpen http://127.0.0.1:4400${prefix}index.html (story: ${prefix}${ENTRY})\nRemove this generated directory after review. Nothing was published.`);
+  } finally {
+    await cleanup();
+    process.off('SIGINT', onInterrupt); process.off('SIGTERM', onTerminate);
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

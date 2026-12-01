@@ -1,0 +1,371 @@
+/**
+ * A card statement's amount due, carried into the card's autopay schedule.
+ *
+ * An autopay is a 週期收支 transfer from a bank account into the card account.
+ * Its template amount is what the shortfall warnings and the 過帳 form use, and
+ * every month it is a different number: left alone it keeps last month's, and
+ * the warnings name a debit the statement no longer asks for. So reading a
+ * statement sets the autopay due for it to what is owed, and an autopay with
+ * nothing owed skips that occurrence (left at the old amount, a card with no
+ * new charges would be paid a second time when posted).
+ *
+ * The occurrence is the one whose next_date falls after the closing date and
+ * no later than a week past the due date. With autopays into one card only, it
+ * takes 本期應繳. Several cards on one statement are often booked as one
+ * transfer per card while the bank debits one total: each card's share is then
+ * its own lines on the statement (charges, this period's instalments and fees,
+ * less refunds), which add up to 本期應繳 exactly when the previous statement
+ * was paid in full and every row was read. A card printed with no lines owes
+ * nothing that period, and its occurrence is skipped. Nothing is changed, and
+ * the page says why, when the shares cannot be trusted, when a card that owes
+ * something has no occurrence in the period, when an earlier occurrence is
+ * still unposted, or when a schedule comes round twice in the period (which of
+ * a weekly schedule's occurrences a statement pays cannot be told, and a skip
+ * would leave the next one for the next read to skip again).
+ *
+ * The page records what it wrote, with the card mapping it used: a later
+ * choice of other accounts puts those writes back (when nothing has touched
+ * the schedule since) before writing again. Undoing a statement batch does not
+ * put old amounts back: the batch is the entries it added, and what is owed is
+ * still what the statement says.
+ */
+import type { DB } from './db.js';
+import * as D from './decimal.js';
+import type { StatementPlan } from './statement-import.js';
+import { addDays } from './statements/text.js';
+import { nextOccurrence, skipBill } from './recurring.js';
+
+export interface AutopayBill {
+  billId: number;
+  templateId: number;
+  accountId: number;
+  date: string;
+  from: string;
+  to: string;
+  amount: D.Dec;
+  frequency: string;
+  payments: number | null;
+  origin: string;
+}
+
+export interface AutopayChange {
+  bill: AutopayBill;
+  /** What is owed: the new template amount, or 0 or less for a skipped occurrence. */
+  amount: D.Dec;
+  /** held: a schedule changed elsewhere after an earlier write for this statement, not overwritten. */
+  action: 'update' | 'same' | 'skip' | 'held';
+  /** The template amount before (set once written). */
+  previous?: D.Dec;
+}
+
+export type AutopayPlan =
+  /** Totals did not check out: the amount due may be misread. */
+  | { kind: 'unverified' }
+  /** A card on the statement has no account. */
+  | { kind: 'unmapped' }
+  | { kind: 'none' }
+  | { kind: 'change'; changes: AutopayChange[] }
+  /**
+   * One autopay per card, and the cards' own lines cannot be trusted to split
+   * 本期應繳: they do not add up to it (lines), or some rows were not read (warnings).
+   */
+  | { kind: 'unsplit'; bills: AutopayBill[]; owed: D.Dec; reason: 'lines' | 'warnings' }
+  /** Cards that owe something with no autopay in the period, and less than that posted to them in it. */
+  | { kind: 'uncovered'; cards: Array<{ account: string; owed: D.Dec; paid: D.Dec }> }
+  /** Cards credited more than their share in the period: where the excess belongs is unknown. */
+  | { kind: 'overpaid'; cards: Array<{ account: string; owed: D.Dec; paid: D.Dec }> }
+  /** A schedule that comes round more than once in the period. */
+  | { kind: 'repeats'; bill: AutopayBill }
+  /** Two occurrences for one card in the window: which is this period is unclear. */
+  | { kind: 'several'; bills: AutopayBill[] }
+  /** The next occurrence is a later period: this one was already posted. */
+  | { kind: 'posted'; bill: AutopayBill }
+  /** An occurrence before this statement is still unposted. */
+  | { kind: 'overdue'; bill: AutopayBill };
+
+/** A schedule's state, before and after a write: enough to put it back. */
+export interface BillState {
+  amount: number;
+  transferAmount: number | null;
+  nextDate: string;
+  payments: number | null;
+  /** The bill's and the template's origin: an imported schedule becomes the app's when written. */
+  origin: string;
+  templateOrigin: string;
+  /**
+   * Everything else that makes the schedule what it is -- funding account,
+   * destination, frequency, memo, payee, ... -- so an edit that kept the amount
+   * still reads as an edit, and is not put back.
+   */
+  identity: string;
+}
+
+export interface AutopayWrite {
+  billId: number;
+  templateId: number;
+  date: string;
+  from: string;
+  to: string;
+  before: BillState;
+  after: BillState;
+}
+
+export type AutopayResult = AutopayPlan & {
+  applied?: boolean;
+  writes?: AutopayWrite[];
+  /** The card -> account mapping the plan used (mappingKey). */
+  mapping?: string;
+  /** Earlier writes for another mapping: put back, or left because the schedule changed since. */
+  reverted?: AutopayWrite[];
+  kept?: AutopayWrite[];
+};
+
+/**
+ * The card accounts the statement prints. Not the issuer's other saved cards:
+ * one on a statement of its own has no lines here, and would read as owing
+ * nothing -- skipping an autopay that is due.
+ */
+function cardAccountIds(plan: StatementPlan): number[] {
+  return [...new Set(plan.cards.map((c) => c.accountId).filter((x): x is number => x !== null))];
+}
+
+const change = (bill: AutopayBill, amount: D.Dec, protect: ReadonlySet<number>): AutopayChange => {
+  const action = amount <= 0n ? 'skip' : amount === bill.amount ? 'same' : 'update';
+  return { bill, amount, action: action !== 'same' && protect.has(bill.billId) ? 'held' : action };
+};
+
+/**
+ * The autopay change this statement calls for (reads only). protect: schedules
+ * not to overwrite (changed elsewhere after an earlier write for this statement).
+ */
+export function planAutopay(db: DB, plan: StatementPlan, protect: ReadonlySet<number> = new Set()): AutopayPlan {
+  const s = plan.statement;
+  if (!plan.totalsOk) return { kind: 'unverified' };
+  if (plan.cards.some((c) => c.accountId === null)) return { kind: 'unmapped' };
+  const accounts = cardAccountIds(plan);
+  if (!accounts.length) return { kind: 'unmapped' };
+  const all = (
+    db
+      .prepare(
+        `SELECT b.id AS billId, t.id AS templateId, t.to_account_id AS accountId, b.next_date AS date,
+                a.name AS "from", ta.name AS "to", t.transfer_amount AS amount, b.frequency,
+                b.number_of_payments AS payments, b.origin
+           FROM bills b
+           JOIN transactions t ON t.bill_id = b.id
+           JOIN accounts a ON a.id = t.account_id
+           JOIN accounts ta ON ta.id = t.to_account_id
+          WHERE t.type = 'transfer' AND t.to_account_id IN (${accounts.map(() => '?').join(',')})
+            AND a.asset_class <> 'credit' AND a.currency = ? AND ta.currency = ?
+            AND (b.currency IS NULL OR b.currency = ?)
+          ORDER BY b.next_date, b.id`,
+      )
+      .all(...accounts, s.currency, s.currency, s.currency) as Array<Omit<AutopayBill, 'amount'> & { amount: number | null }>
+  ).map((r) => ({ ...r, amount: D.fromMinor(r.amount ?? 0) }));
+  const last = addDays(s.dueDate ?? addDays(s.closingDate, 30), 7);
+  // A finished schedule (no payments left) still shapes the arrangement when it
+  // posted in this period, wherever that posting went: a card paid off by it
+  // this month is one of the per-card transfers, not a sign the others pay the
+  // whole statement. How much reached the card is a separate question (credited, below).
+  const postedHere = db.prepare('SELECT 1 FROM transactions WHERE from_bill = ? AND date > ? AND date <= ? LIMIT 1');
+  const bills = all.filter((b) => b.payments === null || b.payments > 0);
+  const finished = all.filter((b) => !bills.includes(b) && postedHere.get(b.billId, s.closingDate, last) !== undefined);
+  if (!bills.length && !finished.length) return { kind: 'none' };
+  const posted: AutopayPlan = { kind: 'posted', bill: bills[0] ?? finished[0]! };
+  // Any card's earlier occurrence still unposted: writing now would change what that one posts.
+  const early = bills.find((b) => b.date <= s.closingDate);
+  if (early) return { kind: 'overdue', bill: early };
+  const due = bills.filter((b) => b.date <= last);
+  const twice = due.find((b) => b.payments !== 1 && nextOccurrence(b.date, b.frequency) <= last);
+  if (twice) return { kind: 'repeats', bill: twice };
+  if (new Set(due.map((b) => b.accountId)).size < due.length) return { kind: 'several', bills: due };
+  // What scheduled payments already put on the statement's cards in the period,
+  // by where each posting actually went: a final instalment, a replaced
+  // schedule's last payment, one posted to the other printed card. A posting
+  // that went to an account the statement does not print settles nothing here.
+  const credited = new Map(accounts.map((id) => [id, D.ZERO]));
+  const reached = new Set<number>();
+  // Read from the posted rows themselves (from_bill set: a scheduled payment),
+  // not from the schedules as they are now: a schedule edited since to pay
+  // another card must not make what it already paid disappear.
+  for (const r of db
+    .prepare(
+      `SELECT t.to_account_id AS id, COALESCE(SUM(t.transfer_amount), 0) AS n
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+        WHERE t.type = 'transfer' AND t.from_bill IS NOT NULL AND t.bill_id IS NULL
+          AND t.date > ? AND t.date <= ? AND a.asset_class <> 'credit'
+          AND t.to_account_id IN (${accounts.map(() => '?').join(',')})
+        GROUP BY t.to_account_id`,
+    )
+    .all(s.closingDate, last, ...accounts) as Array<{ id: number; n: number }>)
+  {
+    credited.set(r.id, D.fromMinor(r.n));
+    reached.add(r.id);
+  }
+  const paidTotal = [...credited.values()].reduce((a, v) => a + v, D.ZERO);
+  // Autopays into one card only: that one pays the whole statement, whatever the
+  // rows say -- less what was already paid in the period. A card a scheduled
+  // payment reached this period counts as paid separately even when its
+  // schedule has since been edited to pay elsewhere: next month's destination
+  // must not turn this month's per-card payments into one for the lot. (A
+  // consolidated schedule's posting that went to another printed card is then
+  // read per card too, and refused there unless the shares bear it out.)
+  if (new Set([...bills.map((b) => b.accountId), ...finished.map((b) => b.accountId), ...reached]).size === 1) {
+    const left = s.closingBalance - paidTotal;
+    if (due.length) return { kind: 'change', changes: [change(due[0]!, left, protect)] };
+    return left > 0n ? { kind: 'uncovered', cards: [{ account: (bills[0] ?? finished[0]!).to, owed: s.closingBalance, paid: paidTotal }] } : posted;
+  }
+  // One per card: each card's own lines. A row the parser could not read may
+  // belong to any card, a line printed without a card cannot be placed, and a
+  // card whose lines net to a credit is not a transfer. With nothing due and
+  // shares that cannot be trusted, only the total can say the period was paid.
+  const share = new Map(accounts.map((id) => [id, D.ZERO]));
+  let placed = true;
+  for (const pl of plan.lines) {
+    if (pl.line.kind === 'payment' || pl.line.amount === 0n) continue;
+    if (pl.accountId === null || !share.has(pl.accountId)) placed = false;
+    else share.set(pl.accountId, share.get(pl.accountId)! + pl.line.amount);
+  }
+  const owed = [...share.values()].reduce((a, v) => a + v, D.ZERO);
+  const untrusted: 'warnings' | 'lines' | null = s.warnings.length
+    ? 'warnings'
+    : !placed || owed !== s.closingBalance || [...share.values()].some((v) => v < 0n)
+      ? 'lines'
+      : null;
+  if (untrusted) return !due.length && paidTotal >= s.closingBalance ? posted : { kind: 'unsplit', bills: due.length ? due : bills, owed, reason: untrusted };
+  // Each card's share less what was already credited to it: a due occurrence takes only that remainder, so what was paid and what is
+  // scheduled never add up to more than the share. A card still owing with no
+  // occurrence due holds back every card.
+  // A card already credited more than its share: the excess belongs to some
+  // other card, or to nothing, and which cannot be told -- skipping this card
+  // and scheduling the others in full would pay the statement more than once.
+  const cardName = (id: number) => plan.cards.find((c) => c.accountId === id)?.account ?? String(id);
+  const excess = accounts.filter((id) => credited.get(id)! > share.get(id)!).map((id) => ({ account: cardName(id), owed: share.get(id)!, paid: credited.get(id)! }));
+  if (excess.length) return { kind: 'overpaid', cards: excess };
+  const changes: AutopayChange[] = [];
+  const uncovered: Array<{ account: string; owed: D.Dec; paid: D.Dec }> = [];
+  for (const id of accounts) {
+    const paid = credited.get(id)!;
+    const left = share.get(id)! - paid;
+    const mine = due.find((b) => b.accountId === id);
+    if (mine) changes.push(change(mine, left, protect));
+    else if (left > 0n) uncovered.push({ account: cardName(id), owed: share.get(id)!, paid });
+  }
+  if (uncovered.length) return { kind: 'uncovered', cards: uncovered };
+  return changes.length ? { kind: 'change', changes } : posted;
+}
+
+/** The cards and accounts a plan used, to tell a later choice of other accounts. */
+export function mappingKey(plan: StatementPlan): string {
+  return JSON.stringify(plan.cards.map((c) => [c.last4, c.accountId]).sort());
+}
+
+function stateOf(db: DB, billId: number): BillState | null {
+  return (
+    (db
+      .prepare(
+        `SELECT t.amount, t.transfer_amount AS transferAmount, b.next_date AS nextDate, b.number_of_payments AS payments,
+                b.origin, t.origin AS templateOrigin,
+                json_array(t.id, t.type, t.account_id, t.to_account_id, t.comment, t.payee_id, t.state, t.to_state,
+                           b.frequency, b.automatic, b.currency, b.security_id,
+                           (SELECT json_group_array(json_array(category_id, amount)) FROM transaction_splits WHERE transaction_id = t.id)) AS identity
+           FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE b.id = ?`,
+      )
+      .get(billId) as BillState | undefined) ?? null
+  );
+}
+
+const sameState = (a: BillState | null, b: BillState) =>
+  !!a &&
+  a.amount === b.amount &&
+  a.transferAmount === b.transferAmount &&
+  a.nextDate === b.nextDate &&
+  a.payments === b.payments &&
+  a.origin === b.origin &&
+  a.templateOrigin === b.templateOrigin &&
+  a.identity === b.identity;
+
+/** Carry out planAutopay's changes: set each template amount, or skip the occurrence. */
+export function applyAutopay(db: DB, plan: StatementPlan, protect: ReadonlySet<number> = new Set()): AutopayResult {
+  const p = planAutopay(db, plan, protect);
+  if (p.kind !== 'change' || p.changes.every((c) => c.action === 'same' || c.action === 'held')) return p;
+  const setAmount = db.prepare('UPDATE transactions SET amount = ?, transfer_amount = ? WHERE id = ? AND bill_id = ?');
+  const writes: AutopayWrite[] = [];
+  for (const c of p.changes) {
+    c.previous = c.bill.amount;
+    if (c.action === 'same' || c.action === 'held') continue;
+    const before = stateOf(db, c.bill.billId)!;
+    // An imported schedule is the app's once changed here: the next import
+    // replaces whatever it owns, and would put the old amount or the skipped
+    // occurrence back. import-ledger skips bills kept this way.
+    if (c.bill.origin === 'acemoney') {
+      db.prepare("UPDATE bills SET origin = 'app' WHERE id = ?").run(c.bill.billId);
+      db.prepare("UPDATE transactions SET origin = 'app' WHERE id = ? AND bill_id = ?").run(c.bill.templateId, c.bill.billId);
+    }
+    if (c.action === 'update') {
+      const minor = Number(D.toMinor(c.amount));
+      setAmount.run(minor, minor, c.bill.templateId, c.bill.billId);
+    } else {
+      const r = skipBill(db, c.bill.billId);
+      if (!r.ok) throw new Error(r.error);
+    }
+    const { billId, templateId, date, from, to } = c.bill;
+    writes.push({ billId, templateId, date, from, to, before, after: stateOf(db, billId)! });
+  }
+  return { ...p, applied: true, writes };
+}
+
+/** An earlier write as stored with the staged statement. */
+export interface StoredAutopay {
+  mapping?: string;
+  writes?: AutopayWrite[];
+  reverted?: AutopayWrite[];
+  kept?: AutopayWrite[];
+}
+
+/**
+ * Bring the autopay in line with this plan, given what earlier reads of the
+ * same staged statement did (prior). Writes already made for the same mapping
+ * stand (null: nothing to do) -- reading again must not skip a second
+ * occurrence -- but a refusal that wrote nothing is planned again, since what
+ * held it back (an unposted occurrence, say) may be dealt with now. Other
+ * accounts chosen since: each earlier write is put back, origin included,
+ * when its schedule is exactly as that write left it; one changed since is
+ * kept, listed, and not overwritten by this or any later plan for the
+ * statement. Call inside a transaction.
+ */
+export function syncAutopay(db: DB, plan: StatementPlan, prior: StoredAutopay | null): AutopayResult | null {
+  const mapping = mappingKey(plan);
+  const same = prior?.mapping === mapping;
+  if (same && prior?.writes?.length) return null;
+  const reverted: AutopayWrite[] = same ? [...(prior?.reverted ?? [])] : [];
+  const kept: AutopayWrite[] = [...(prior?.kept ?? [])];
+  if (!same)
+    for (const w of prior?.writes ?? []) {
+      if (!sameState(stateOf(db, w.billId), w.after)) {
+        kept.push(w);
+        continue;
+      }
+      db.prepare('UPDATE transactions SET amount = ?, transfer_amount = ?, origin = ? WHERE id = ? AND bill_id = ?').run(
+        w.before.amount,
+        w.before.transferAmount,
+        w.before.templateOrigin,
+        w.templateId,
+        w.billId,
+      );
+      db.prepare('UPDATE bills SET next_date = ?, number_of_payments = ?, origin = ? WHERE id = ?').run(w.before.nextDate, w.before.payments, w.before.origin, w.billId);
+      reverted.push(w);
+    }
+  const r = applyAutopay(db, plan, protectedBills(kept));
+  if (!r.applied && !prior) return null;
+  return { ...r, mapping, ...(reverted.length ? { reverted } : {}), ...(kept.length ? { kept } : {}) };
+}
+
+/** Schedules not to overwrite for this statement: kept earlier writes. */
+export function protectedBills(kept: Array<{ billId: number }> | undefined): Set<number> {
+  return new Set((kept ?? []).map((w) => w.billId));
+}
+
+/** For the staged metadata (JSON): amounts as strings. */
+export function autopayToJson(r: AutopayResult): unknown {
+  return JSON.parse(JSON.stringify(r, (_k, v) => (typeof v === 'bigint' ? D.toString(v, 2) : v)));
+}

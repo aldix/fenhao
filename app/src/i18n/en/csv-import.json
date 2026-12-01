@@ -1,0 +1,17 @@
+{
+  "金額看不懂：「{raw}」": "Unreadable amount: “{raw}”",
+  "日期看不懂：「{raw}」": "Unreadable date: “{raw}”",
+  "沒有日期": "No date",
+  "沒有金額": "No amount",
+  "支出與存入都是空的": "Debit and credit are both empty",
+  "金額為 0": "Amount is 0",
+  "金額超過兩位小數：「{amount}」": "Amount has more than two decimals: “{amount}”",
+  "請選擇帳戶": "Choose an account",
+  "沒有可以匯入的列": "Nothing to import",
+  "第 {line} 行：{error}": "Line {line}: {error}",
+  "寫入失敗": "Write failed",
+  "找不到這批匯入": "Import batch not found",
+  "無法刪除 #{id}": "Cannot delete #{id}",
+  "請輸入設定名稱": "Enter a name for the mapping",
+  "名稱太長": "The name is too long"
+}

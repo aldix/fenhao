@@ -1,0 +1,15 @@
+{
+  "使用者輸入 {on}": "Entered by user {on}",
+  "請填{label}": "{label} is required",
+  "{label}「{s}」不是有效的日期（格式 YYYY-MM-DD）": "{label} “{s}” is not a valid date (format YYYY-MM-DD)",
+  "{label}「{s}」不是數字": "{label} “{s}” is not a number",
+  "{label}不可以是負數": "{label} cannot be negative",
+  "{label}必須大於 0": "{label} must be greater than 0",
+  "{label}不可以小於 {min}": "{label} cannot be less than {min}",
+  "{label}最多兩位小數": "{label} allows at most two decimal places",
+  "{label}太大了": "{label} is too large",
+  "{label}「{s}」必須是整數": "{label} “{s}” must be a whole number",
+  "{label}必須在 {min} 到 {max} 之間": "{label} must be between {min} and {max}",
+  "{label}「{s}」不是百分比數字（例如 2.185）": "{label} “{s}” is not a percentage (e.g. 2.185)",
+  "{label} {s}% 不合理（上限 {max}%）": "{label} {s}% is not plausible (maximum {max}%)"
+}

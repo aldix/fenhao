@@ -1,0 +1,7 @@
+{
+  "找不到 pdftotext（macOS：brew install poppler；Debian/Ubuntu：apt install poppler-utils）": "pdftotext not found (macOS: brew install poppler; Debian/Ubuntu: apt install poppler-utils)",
+  "PDF 有密碼保護，密碼不對或沒有提供": "The PDF is password-protected; the password is wrong or missing",
+  "找不到 pdftotext（brew install poppler）": "pdftotext not found (brew install poppler)",
+  "pdftotext 讀不了這個檔（結束碼 {code}）": "pdftotext cannot read this file (exit code {code})",
+  "：{msg}": ": {msg}"
+}

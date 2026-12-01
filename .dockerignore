@@ -1,0 +1,29 @@
+# The image needs app/ (sources, lockfile) and docker/ only. Everything else is
+# excluded first, so a ledger, a statement or a note left in the checkout can
+# never end up in an image layer.
+*
+!app/package.json
+!app/package-lock.json
+!app/tsconfig.json
+!app/src
+!app/scripts
+!app/bin
+!docker/entrypoint.sh
+
+# Belt and braces: never instance state, even if it sits under an included path.
+**/node_modules
+**/data
+**/export
+**/backups
+**/.research
+**/CLAUDE.local.md
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/.passcode
+**/.session-secret
+**/*.log
+**/*.pdf
+**/*.xls
+**/*.xlsx
+**/*.amj

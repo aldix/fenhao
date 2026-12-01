@@ -1,0 +1,251 @@
+/**
+ * Everything waiting on a decision, in one place.
+ *
+ * Three things in this app need the user to do something, and each grew up on its
+ * own page: a cash account about to go negative (`/accounts`), a recurring bill
+ * that has come due and not been posted (`/recurring`), a dividend that has gone
+ * ex and not arrived (`/income`). Nothing is automatic on purpose -- posting is
+ * always a confirmation -- but that only works if the things needing confirming
+ * are somewhere you actually look, and the page opened first is 總覽.
+ *
+ * This module answers "what needs me?" and nothing else. It does not render, and
+ * it does not duplicate any of the three underlying rules: the shortfall walk is
+ * the same one `/accounts` uses, the bills come from `duePosts`, the dividends
+ * from `dividendCalendar`. A second copy of any of them would drift, and the
+ * copy on the front page is exactly the one you would stop checking.
+ */
+import type { DB } from './db.js';
+import * as D from './decimal.js';
+import { cashBalances } from './networth.js';
+import { DUE_LOOKAHEAD_DAYS, duePosts, type DuePost } from './recurring.js';
+import { dividendCalendar, type CalendarRow } from './dividends.js';
+import { dueCoupons, type DueCoupon } from './coupons.js';
+import { upcomingFlows } from './web/pages3.js';
+import { t } from './i18n/index.js';
+
+export interface Shortfall {
+  accountId: number;
+  account: string;
+  currency: string;
+  /** The day the balance first goes negative. */
+  date: string;
+  /** How much has to be there by then. */
+  short: D.Dec;
+  /** The scheduled item that tips it over, and its amount. */
+  trigger: string;
+  triggerAmount: D.Dec;
+  /** Balance the morning of, after everything scheduled before it. */
+  before: D.Dec;
+  days: number;
+  /**
+   * It gets worse later. `extra` is what has to arrive on top of `short`, by
+   * `date` -- a separate deadline, not part of the first one.
+   *
+   * Example: an account needs 1,000 by the 18th and another 5,000 by the 25th
+   * when a card is debited. Rolling both into the first date would say 6,000 is
+   * due by the 18th -- a bill that does not have to be paid yet.
+   */
+  worse: { date: string; extra: D.Dec; days: number } | null;
+}
+
+export interface PendingActions {
+  shortfalls: Shortfall[];
+  bills: DuePost[];
+  dividends: CalendarRow[];
+  /** Bond coupons whose date has passed with nothing booked against it. */
+  coupons: DueCoupon[];
+  /** Nothing waiting. Lets a caller skip the card entirely. */
+  empty: boolean;
+  /** Days until the soonest thing, for deciding how loudly to say it. */
+  soonest: number | null;
+}
+
+/**
+ * Cash accounts that run out before a scheduled payment lands.
+ *
+ * Walks each account's own flows in date order and reports the first day the
+ * running balance goes negative. 「將短缺 12,345」 on its own does not tell you
+ * when to act, and the item that tips it over is the thing to go and look at.
+ *
+ * Only cash accounts: a credit card going negative is what a credit card is for.
+ */
+export function shortfalls(db: DB, days = 30): Shortfall[] {
+  const today = new Date().toISOString().slice(0, 10);
+  const horizon = new Date(Date.now() + days * 86400_000).toISOString().slice(0, 10);
+
+  // The opening balance must stop at today. `cashBalances(db)` has no date
+  // bound, so it already includes rows dated in the future -- and card payments
+  // are often pre-entered the moment the statement arrives. An account holding
+  // 500 then reads -9,000 because three future-dated card debits have been
+  // subtracted from "today". Starting from that number hid the breach,
+  // because the walk only reports a balance that goes negative *after* a flow
+  // and this one began negative.
+  const balances = cashBalances(db, today);
+
+  // Scheduled bills are not the whole story either. A payment already written
+  // into the ledger with a future date is at least as certain as a bill -- more
+  // so, it has an amount the user typed. Both belong on the same timeline.
+  const scheduled = upcomingFlows(db, days + 15).map((f) => ({
+    accountId: f.accountId,
+    date: f.date,
+    amount: f.amount,
+    label: f.label,
+  }));
+  const entered = (
+    db
+      .prepare(
+        `SELECT t.date, t.account_id AS accountId, t.to_account_id AS toId,
+                t.type, t.amount, t.transfer_amount AS transferAmount,
+                COALESCE(ta.name, c.full_name, t.comment, ?) AS label
+           FROM transactions t
+           LEFT JOIN accounts ta ON ta.id = t.to_account_id
+           LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+           LEFT JOIN categories c ON c.id = s.category_id
+          WHERE t.bill_id IS NULL AND t.date > ? AND t.date <= ?`,
+      )
+      .all(t('已登記的交易'), today, horizon) as Array<{
+      date: string;
+      accountId: number;
+      toId: number | null;
+      type: string;
+      amount: number;
+      transferAmount: number | null;
+      label: string;
+    }>
+  ).flatMap((r) => {
+    const out: Array<{ accountId: number; date: string; amount: D.Dec; label: string }> = [];
+    // Same sign convention as the ledger: a transfer leaves account_id and
+    // arrives at to_account_id, which is two entries on this timeline.
+    out.push({
+      accountId: r.accountId,
+      date: r.date,
+      amount: r.type === 'transfer' ? -D.fromMinor(r.amount) : D.fromMinor(r.amount),
+      label: r.type === 'transfer' ? t('轉出至 {account}', { account: r.label }) : r.label,
+    });
+    if (r.toId !== null && r.transferAmount !== null) {
+      out.push({
+        accountId: r.toId,
+        date: r.date,
+        amount: D.fromMinor(r.transferAmount),
+        label: t('已登記的轉入'),
+      });
+    }
+    return out;
+  });
+  const flows = [...scheduled, ...entered];
+
+  const accounts = db
+    .prepare("SELECT id, name, currency FROM accounts WHERE asset_class = 'cash' AND is_closed = 0")
+    .all() as Array<{ id: number; name: string; currency: string }>;
+
+  const out: Shortfall[] = [];
+  for (const a of accounts) {
+    const mine = flows
+      .filter((f) => f.accountId === a.id && f.date >= today && f.date <= horizon)
+      .sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+    let run = balances.get(a.id) ?? D.ZERO;
+    // Already overdrawn before anything else lands. Not a hypothetical: this is
+    // the case the previous version could not express at all.
+    if (run < D.ZERO) {
+      out.push({
+        accountId: a.id,
+        account: a.name,
+        currency: a.currency,
+        date: today,
+        short: -run,
+        trigger: t('目前就已經是負的'),
+        triggerAmount: D.ZERO,
+        before: run,
+        days: 0,
+        worse: null,
+      });
+      continue;
+    }
+    // The deadline is the first day it goes negative, and the amount is what is
+    // missing *at the end of that day* -- every flow landing on it counts, which
+    // matters when several card debits share a date: stopping at the first
+    // understates what has to be there by the end of the day.
+    //
+    // Anything deeper afterwards is a different deadline. Rolling it in would
+    // put the whole need on the first date instead of a small amount by the 18th
+    // and the rest by the 25th -- overstating a deadline is its own kind of wrong.
+    let breach: { date: string; before: D.Dec; trigger: string; triggerAmount: D.Dec } | null = null;
+    let atBreachEnd = D.ZERO;
+    let deepest = D.ZERO;
+    let deepestDate = '';
+    for (const f of mine) {
+      const before = run;
+      run += f.amount;
+      if (run < D.ZERO && !breach) {
+        breach = { date: f.date, before, trigger: f.label, triggerAmount: f.amount };
+      }
+      if (!breach) continue;
+      // Still on the breach date: keep absorbing what lands the same day.
+      if (f.date === breach.date) atBreachEnd = run;
+      if (run < deepest) {
+        deepest = run;
+        deepestDate = f.date;
+      }
+      // Back in the black: later dips are a separate episode.
+      if (run >= D.ZERO) break;
+    }
+    if (breach) {
+      const extra = atBreachEnd - deepest;
+      out.push({
+        accountId: a.id,
+        account: a.name,
+        currency: a.currency,
+        date: breach.date,
+        short: -atBreachEnd,
+        trigger: breach.trigger,
+        triggerAmount: breach.triggerAmount,
+        before: breach.before,
+        days: Math.round((Date.parse(breach.date) - Date.parse(today)) / 86400_000),
+        worse:
+          extra > D.ZERO && deepestDate && deepestDate !== breach.date
+            ? {
+                date: deepestDate,
+                extra,
+                days: Math.round((Date.parse(deepestDate) - Date.parse(today)) / 86400_000),
+              }
+            : null,
+      });
+    }
+  }
+  return out.sort((x, y) => x.days - y.days);
+}
+
+export function pendingActions(db: DB): PendingActions {
+  const s = shortfalls(db);
+  const bills = duePosts(db, { lookaheadDays: DUE_LOOKAHEAD_DAYS });
+  // Already ex-dividend, nothing in the ledger yet: the cash is owed and the
+  // row is postable. Upcoming ones are not actionable -- there is nothing to
+  // confirm until the money exists.
+  const dividends = dividendCalendar(db).filter((r) => r.status === 'in_flight');
+  // Only coupons whose date has already passed. A contracted amount is not the
+  // same as money in the bank, and there is nothing to confirm before the date.
+  const coupons = dueCoupons(db).filter((c) => c.days >= 0);
+
+  const today = new Date().toISOString().slice(0, 10);
+  const dayGap = (d: string) => Math.round((Date.parse(d) - Date.parse(today)) / 86400_000);
+  const candidates = [
+    ...s.map((x) => x.days),
+    // An overdue bill is already late; one still ahead carries its own countdown.
+    ...bills.map((b) => Math.min(0, b.days)),
+    ...dividends.map((d) => Math.min(0, d.estimatedPayDate ? dayGap(d.estimatedPayDate) : 0)),
+    ...coupons.map((c) => -c.days),
+  ];
+  return {
+    shortfalls: s,
+    bills,
+    dividends,
+    coupons,
+    empty: !s.length && !bills.length && !dividends.length && !coupons.length,
+    soonest: candidates.length ? Math.min(...candidates) : null,
+  };
+}
+
+/** Unconverted total of what the dividends are worth, for the card's summary. */
+export function dividendTotal(rows: CalendarRow[]): D.Dec {
+  return D.sum(rows.map((r) => r.cash));
+}

@@ -1,0 +1,66 @@
+{
+  "name": "fenhao",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fenhao, the auditable wealth ledger: self-hosted, multi-currency, every asset correct to the cent",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "fenhao-mcp": "bin/fenhao-mcp.js"
+  },
+  "scripts": {
+    "init": "tsx src/cli.ts init",
+    "base": "tsx src/cli.ts base",
+    "demo": "tsx src/cli.ts demo",
+    "demo:statement": "tsx scripts/demo-statement.ts",
+    "demo:static": "tsx scripts/export-static-demo.ts",
+    "seed": "tsx src/cli.ts seed",
+    "refresh": "tsx src/cli.ts refresh",
+    "networth": "tsx src/cli.ts networth",
+    "typecheck": "tsc --noEmit",
+    "loans": "tsx src/cli.ts loans",
+    "verify": "tsx src/cli.ts verify",
+    "dividends": "tsx src/cli.ts dividends",
+    "calendar": "tsx src/cli.ts calendar",
+    "attribution": "tsx src/cli.ts attribution",
+    "policies": "tsx src/cli.ts policies",
+    "backfill": "tsx src/cli.ts backfill",
+    "curve": "tsx src/cli.ts curve",
+    "setup": "tsx src/cli.ts seed && tsx src/cli.ts backfill && tsx src/cli.ts refresh && tsx src/cli.ts verify",
+    "alloc": "tsx src/cli.ts alloc",
+    "bonds": "tsx src/cli.ts bonds",
+    "perf": "tsx src/cli.ts perf",
+    "income": "tsx src/cli.ts income",
+    "cards": "tsx src/cli.ts cards",
+    "reconcile": "tsx src/cli.ts reconcile",
+    "statement": "tsx src/cli.ts statement",
+    "dev": "tsx watch src/web/server.ts",
+    "start": "tsx src/web/server.ts",
+    "backup": "tsx src/cli.ts backup",
+    "pension": "tsx src/cli.ts pension",
+    "baseline": "tsx src/cli.ts baseline",
+    "export": "tsx src/cli.ts export",
+    "import-json": "tsx src/cli.ts import-json",
+    "import": "tsx src/cli.ts import",
+    "test": "tsx scripts/check.ts",
+    "check": "tsx scripts/check.ts",
+    "i18n:missing": "tsx scripts/i18n.ts missing",
+    "i18n:unused": "tsx scripts/i18n.ts unused",
+    "mcp": "tsx src/mcp/stdio.ts",
+    "passcode": "tsx src/cli.ts passcode"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "better-sqlite3": "^11.10.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  },
+  "license": "AGPL-3.0-only"
+}

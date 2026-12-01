@@ -1,0 +1,9 @@
+{
+  "Fenhao 分毫": "Fenhao",
+  "自架的資產帳本：每一筆、每一年，分毫不差。": "The self-hosted wealth ledger: every asset, every year, correct to the cent.",
+  "記帳": "Entry",
+  "離線": "Offline",
+  "你目前離線": "You are offline",
+  "連不到分毫的伺服器。帳本的內容不會存在這台裝置上，所以要等連上線才看得到、記得了。": "Fenhao's server cannot be reached. The ledger is never stored on this device, so it can be read and written only once you are back online.",
+  "重新連線": "Try again"
+}

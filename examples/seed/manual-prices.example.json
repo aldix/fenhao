@@ -1,0 +1,29 @@
+{
+  "_comment": "Prices for holdings no quote feed reaches. `match` is a substring of the security name. series: annual valuations dated 1 April of each year. quotes: single dated prices. policyFundMarks: an insurer's own figures for funds inside a policy, used by `npm run policies` as a cross-check.",
+  "series": [
+    {
+      "match": "Example Private Co",
+      "note": "Unlisted shares; the company publishes one valuation a year",
+      "values": [
+        { "year": 2025, "price": "10.00" },
+        { "year": 2026, "price": "12.50", "dividend": "0.50", "dividendNet": "0.45" }
+      ]
+    }
+  ],
+  "quotes": [
+    { "match": "Example Policy Fund", "date": "2026-01-31", "price": "9.87", "note": "Insurer app, unit price" }
+  ],
+  "policyFundMarks": [
+    {
+      "match": "Example Policy Fund",
+      "code": "EXFUND1",
+      "asOf": "2026-01-31",
+      "units": "1000",
+      "price": "9.87",
+      "value": "9870",
+      "cost": "10000",
+      "avgPrice": "10",
+      "totalReturn": "0.05"
+    }
+  ]
+}

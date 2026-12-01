@@ -1,0 +1,7 @@
+{
+  "永豐銀行": "Bank SinoPac",
+  "永豐帳單：找不到結帳日": "SinoPac statement: closing date not found",
+  "永豐帳單：找不到本期應繳總金額": "SinoPac statement: total amount due not found",
+  "看不懂的日期：{date}": "Unreadable date: {date}",
+  "沒有讀到任何交易明細": "No transaction lines were read"
+}

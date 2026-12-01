@@ -1,0 +1,6 @@
+{
+  "代號由名稱人工對照": "Symbol matched to the name by hand",
+  "代號由{board}中文名對照自動補上": "Symbol filled in from the {board} listing by Chinese name",
+  "無可用報價來源，需手動輸入": "No quote source available; enter prices by hand",
+  "找不到 AceMoney 匯入檔 {file}（由 tools/convert.py 產生）。不從 AceMoney 匯入的話，用 npm run init 建立空白帳本。": "AceMoney import file {file} not found (made by tools/convert.py). To start without AceMoney, create an empty ledger with npm run init."
+}

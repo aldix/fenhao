@@ -1,0 +1,14 @@
+[
+  {
+    "_comment": "Real estate. Prices and valuations are integer minor units; the value between two valuations is interpolated.",
+    "name": "Example flat",
+    "currency": "USD",
+    "acquired_date": "2020-05-01",
+    "purchase_price": 25000000,
+    "note": null,
+    "valuations": [
+      { "date": "2020-05-01", "value": 25000000, "source": "Purchase price" },
+      { "date": "2026-01-01", "value": 28000000, "source": "Owner's estimate" }
+    ]
+  }
+]

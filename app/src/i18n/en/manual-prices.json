@@ -1,0 +1,13 @@
+{
+  "{note}（{year} 年度估值，日期假設為 4 月 1 日）": "{note} ({year} annual valuation, dated 1 April by assumption)",
+  "找不到這個標的": "Security not found",
+  "日期": "Date",
+  "日期不能在未來：價格是某一天已經公布的數字": "The date cannot be in the future: a price is a figure already published on some day",
+  "價格": "Price",
+  "這一天沒有手動輸入的價格": "No hand-entered price on this date",
+  "{code} 找不到對應的證券（{match}）": "{code}: no matching security ({match})",
+  "單位數  帳本 {ledger}  保險公司 {insurer}  差 {drift}": "Units   ledger {ledger}  insurer {insurer}  off by {drift}",
+  "報價    {ours}  保險公司 {price} @ {date}": "Price   {ours}  insurer {price} @ {date}",
+  "(無)": "(none)",
+  "⚠ 單位數差超過 12 —— 帳本可能漏了幾個月的贖回，不是四捨五入": "⚠ Units differ by more than 12: the ledger is probably missing months of redemptions, not rounding"
+}

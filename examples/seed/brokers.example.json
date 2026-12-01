@@ -1,0 +1,4 @@
+{
+  "_comment": "Broker report import. sinopac.settlementAccount is the bank account SinoPac trades settle against (T+2). Set sinopac to null if unused.",
+  "sinopac": { "settlementAccount": "Example Bank Savings" }
+}

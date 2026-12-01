@@ -1,0 +1,22 @@
+{
+  "交割帳戶（尚未在 seed/brokers.json 設定）": "the settlement account (not yet set in seed/brokers.json)",
+  "不是永豐金證券成交回報的檔名": "Not the file name of a SinoPac Securities trade report",
+  "{dir} 裡沒有 {file}": "No {file} in {dir}",
+  "{file} 不存在": "{file} does not exist",
+  "讀不到任何成交紀錄，格式可能改了": "No trades could be read; the format may have changed",
+  "算出 {computed}，回報的預估收付是 {reported}": "Computed {computed}; the report’s estimated settlement is {reported}",
+  "台股名錄查不到 {code}": "{code} is not in the Taiwan listings",
+  "帳上股數不夠賣": "Not enough shares in the ledger to sell",
+  "找不到 {account}": "Cannot find {account}",
+  "{code} 不在台股名錄，無法自動建立": "{code} is not in the Taiwan listings and cannot be created automatically",
+  "{date} 首次買進（永豐金證券成交回報）": "First bought {date} (SinoPac Securities trade report)",
+  "建立 {name} 失敗：{error}": "Creating {name} failed: {error}",
+  "{name} 沒有持有帳戶": "{name} has no holding account",
+  "永豐金證券 成交回報": "SinoPac Securities trade report",
+  "{name} 入帳失敗：{error}": "Recording {name} failed: {error}",
+  "{date} 買進交割（T+2）": "{date} buy settlement (T+2)",
+  "{date} 賣出交割（T+2）": "{date} sell settlement (T+2)",
+  "{name} 交割入帳失敗：{error}": "Recording the settlement of {name} failed: {error}",
+  "不是 PDF 檔": "Not a PDF file",
+  "匯出資料夾裡已經有另一份 {date} 的成交回報（{file}），沒有覆蓋": "The export folder already holds a different trade report for {date} ({file}); it was not overwritten"
+}

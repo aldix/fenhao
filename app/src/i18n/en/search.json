@@ -1,0 +1,14 @@
+{
+  "group|交易": "Transactions",
+  "（無備註）": "(no memo)",
+  "　": " · ",
+  "group|帳戶": "Accounts",
+  "（已關閉）": " (closed)",
+  "group|標的": "Securities",
+  "group|分類": "Categories",
+  "看這個分類的交易": "Transactions in this category",
+  "group|收付款人": "Payees",
+  "看這個收付款人的交易": "Transactions with this payee",
+  "group|週期收支": "Recurring bills",
+  "下次 {date}": "Next {date}"
+}

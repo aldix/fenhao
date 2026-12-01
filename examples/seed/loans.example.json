@@ -1,0 +1,21 @@
+[
+  {
+    "_comment": "Amortising loans. When this file exists it is the whole list of seeded loans (the loan at position i gets id i + 1); loans edited, deleted or created in the app are left alone. Amounts are integer minor units; annual_rate is a decimal string. legacy_account names the ledger liability account the payments post to. Optional: grace_months (interest-only instalments), repayment (\"annuity\" or \"equal_principal\"), rate_changes [{ from, annual_rate, source }] (rate in force from that instalment date; the instalment is re-levelled over the months left).",
+    "name": "Example mortgage",
+    "lender": "Example Bank",
+    "currency": "USD",
+    "principal": 20000000,
+    "term_months": 360,
+    "annual_rate": "0.03",
+    "drawn_date": "2024-01-15",
+    "first_payment_date": "2024-02-15",
+    "monthly_payment": 84321,
+    "stated_outstanding": null,
+    "stated_asof": null,
+    "legacy_account": "Mortgage",
+    "note": "Rate from the loan offer",
+    "grace_months": 0,
+    "repayment": "annuity",
+    "rate_changes": []
+  }
+]

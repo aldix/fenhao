@@ -1,0 +1,7 @@
+{
+  "台北富邦": "Taipei Fubon Bank",
+  "富邦帳單：找不到結帳日": "Fubon statement: closing date not found",
+  "富邦帳單：找不到應繳總額列": "Fubon statement: amount-due summary row not found",
+  "看不懂的明細列，沒有讀進來：{row}": "Unreadable detail row, not read: {row}",
+  "{date} {description}：有幣別 {currency} 但讀不到外幣金額": "{date} {description}: currency {currency} but no foreign amount could be read"
+}

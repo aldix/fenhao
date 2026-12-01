@@ -1,0 +1,11 @@
+[
+  {
+    "_comment": "Pension statements that only give cumulative totals. asOf is the last period the statement covers; contributions recorded in the ledger after it are added on top.",
+    "account": "Pension_Example",
+    "asOf": "2026-01-31",
+    "contributions": "50000",
+    "earnings": "7500",
+    "seniorityMonths": 60,
+    "source": "Pension fund online statement"
+  }
+]

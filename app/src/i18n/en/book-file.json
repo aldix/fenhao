@@ -1,0 +1,3 @@
+{
+  "看不出這是 QIF 還是 GnuCash 檔：QIF 以 !Type 或 !Account 開頭，GnuCash 是 .gnucash（XML 或 SQLite）": "Cannot tell whether this is a QIF or GnuCash file: QIF starts with !Type or !Account; GnuCash is a .gnucash file (XML or SQLite)"
+}

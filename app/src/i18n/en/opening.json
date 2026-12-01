@@ -1,0 +1,6 @@
+{
+  "期初餘額必須是數字，最多兩位小數": "Opening balance must be a number with at most two decimal places",
+  "期初餘額太大了": "Opening balance is too large",
+  "此帳戶已有期初餘額。匯入前請逐筆確認：更早的交易可能已包含在期初中，系統無法自動判斷；請勿重複匯入。": "This account has an opening balance. Review each row before importing: older transactions may already be included in the opening balance. This cannot be detected automatically; do not import them twice.",
+  "貸款連結帳戶的期初必須為零，請在貸款設定填本金": "A linked loan account must have a zero opening balance. Enter principal in loan settings."
+}

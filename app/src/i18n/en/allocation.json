@@ -1,0 +1,14 @@
+{
+  "台股": "TW stocks",
+  "美股": "US stocks",
+  "港股": "HK stocks",
+  "境外基金": "Offshore funds",
+  "其他/未上市": "Other / unlisted",
+  " · {qty} 股 × {price}": " · {qty} units × {price}",
+  "估值內插": "interpolated valuation",
+  "對帳單實測": "statement value",
+  "按市價評價，非帳面成本": "marked to market, not book cost",
+  "不動產": "Real estate",
+  "內插估值": "interpolated",
+  "未償餘額 · 利率 {rate}%": "outstanding · rate {rate}%"
+}

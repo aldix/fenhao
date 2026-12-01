@@ -1,0 +1,43 @@
+{
+  "請輸入帳戶名稱": "Enter an account name",
+  "名稱太長": "The name is too long",
+  "已經有一個叫「{name}」的帳戶": "There is already an account called “{name}”",
+  "幣別不正確": "Invalid currency",
+  "資產類別不正確": "Invalid asset class",
+  "找不到這個帳戶": "Account not found",
+  "這是從 AceMoney 匯入的帳戶，只能關閉不能刪除": "This account was imported from AceMoney; it can be closed but not deleted",
+  "這個帳戶有 {n} 筆交易，請改成關閉": {
+    "one": "This account has {n} transaction; close it instead",
+    "other": "This account has {n} transactions; close it instead"
+  },
+  "{n} 份退休金對帳單": {
+    "one": "{n} pension statement",
+    "other": "{n} pension statements"
+  },
+  "{n} 筆保單價值": {
+    "one": "{n} policy value",
+    "other": "{n} policy values"
+  },
+  "{n} 組債券條件": {
+    "one": "{n} set of bond terms",
+    "other": "{n} sets of bond terms"
+  },
+  "{n} 組結構型商品條款": {
+    "one": "{n} set of structured note terms",
+    "other": "{n} sets of structured note terms"
+  },
+  "{n} 筆餘額核對": {
+    "one": "{n} balance assertion",
+    "other": "{n} balance assertions"
+  },
+  "{n} 筆貸款連結（在貸款頁改成未連結）": {
+    "one": "{n} loan link (unlink it on the loans page)",
+    "other": "{n} loan links (unlink them on the loans page)"
+  },
+  "這個帳戶還有 {list}，請先刪除它們": "This account still has {list}; delete them first",
+  "AceMoney 匯入帳戶的期初餘額不可在此修改": "Opening balances imported from AceMoney cannot be changed here",
+  "貸款連結帳戶的期初必須為零，請在貸款設定填本金": "A linked loan account must have a zero opening balance. Enter principal in loan settings.",
+  "請確認修改期初會影響所有歷史餘額": "Please confirm that the opening balance affects all historical balances",
+  "期初餘額已被修改，請重新載入帳戶": "The opening balance has changed. Reload the account.",
+  "帳戶有期初餘額，請先確認並清零或改成關閉": "This account has an opening balance. Review and clear it first, or close the account instead."
+}

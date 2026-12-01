@@ -1,0 +1,7 @@
+{
+  "請替這個權杖取個名字（例如「Claude Desktop」），之後才認得出是誰在用": "Give this token a name (e.g. “Claude Desktop”) so you can tell later who is using it",
+  "名稱太長": "The name is too long",
+  "權限只能是唯讀或讀寫": "Access must be read-only or read-write",
+  "找不到這個權杖，或已經撤銷了": "Token not found, or already revoked",
+  "stdio（可寫入）": "stdio (write)"
+}

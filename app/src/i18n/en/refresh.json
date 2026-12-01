@@ -1,0 +1,24 @@
+{
+  "台股名錄 {board}": "TW listings {board}",
+  "台股名錄": "TW listings",
+  "{symbol} 不在今日名錄（可能停牌或已下市）": "{symbol} is not in today's listings (suspended or delisted?)",
+  "匯率 {pair}（{fred} 沒有這個幣別）": "FX rate {pair} ({fred} does not publish this currency)",
+  "參考利率 USD SOFR CMS 10Y（以已存的觀測值與 FRED 推估）": "Reference rate USD SOFR CMS 10Y (estimated from stored observations and FRED)",
+  "參考利率 USD SOFR CMS 10Y（改用已存的觀測值推估）": "Reference rate USD SOFR CMS 10Y (estimated from stored observations instead)",
+  "參考利率 USD SOFR CMS 10Y": "Reference rate USD SOFR CMS 10Y",
+  "除息紀錄（{n} 檔台股；除權息預告表照常更新）": {
+    "one": "Dividend history ({n} TW stock; the ex-dividend announcements still update)",
+    "other": "Dividend history ({n} TW stocks; the ex-dividend announcements still update)"
+  },
+  "除息事件": "Ex-dividend events",
+  "債券市價": "bond prices",
+  "{n} 檔是盤中價（{symbols}），還沒收盤 —— 收盤後再刷新一次，數字才是當天收盤": {
+    "one": "{n} price is intraday ({symbols}), before the close: refresh again after the close for the day's closing price",
+    "other": "{n} prices are intraday ({symbols}), before the close: refresh again after the close for the day's closing prices"
+  },
+  "{board} 名錄還停在 {date}（最近交易日 {expected}）；Yahoo 未啟用，沿用名錄收盤": "{board} listings are still at {date} (last trading day {expected}); Yahoo is not enabled, so the listing close is used",
+  "{board} 名錄還停在 {date}，{n} 檔改用 Yahoo 取 {expected} 收盤": {
+    "one": "{board} listings are still at {date}; {n} stock took its {expected} close from Yahoo",
+    "other": "{board} listings are still at {date}; {n} stocks took their {expected} close from Yahoo"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "找不到這筆不動產": "Property not found",
+  "請填名稱": "Enter a name",
+  "已經有一筆叫「{name}」的不動產": "A property named “{name}” already exists",
+  "不認得幣別「{currency}」": "Unknown currency “{currency}”",
+  "取得日": "Acquisition date",
+  "購入價": "Purchase price",
+  "選了一筆不存在的貸款": "The selected loan does not exist",
+  "估值日期": "Valuation date",
+  "估值": "Valuation",
+  "找不到這筆估值": "Valuation not found",
+  "兩次估值之間，直線內插": "Interpolated linearly between two valuations"
+}

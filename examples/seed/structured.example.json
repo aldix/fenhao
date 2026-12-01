@@ -1,0 +1,41 @@
+{
+  "_comment": "Structured notes. products[].account must equal the ledger account name; underlyings[].code refers to products[].code; underlyings[].source (optional) says where the initial price came from. notional and unit_size are integer minor units. Levels and rates are decimal strings (fractions of 1).",
+  "products": [
+    {
+      "account": "Note_EX01",
+      "code": "EX01",
+      "name": "Example 12-month fixed coupon note",
+      "kind": "fcn",
+      "issuer": "Example Issuer plc",
+      "guarantor": null,
+      "distributor": "Example Bank",
+      "isin": null,
+      "currency": "USD",
+      "notional": 1000000,
+      "unit_size": 100000,
+      "coupon_rate": "0.08",
+      "coupon_frequency": 12,
+      "coupon_conditional": 0,
+      "coupon_condition": "Fixed coupon, paid regardless of the underlyings",
+      "accrual_series": null,
+      "accrual_strike": null,
+      "observation_start": "2026-02-01",
+      "principal_protected": 0,
+      "conversion_level": "0.70",
+      "knockout_level": "1.00",
+      "knockout_observation": "Daily, memory",
+      "underlyings": "Example Co A, Example Co B",
+      "trade_date": "2026-01-01",
+      "issue_date": "2026-01-08",
+      "maturity_date": "2027-01-08",
+      "first_coupon_date": "2026-02-08",
+      "risk_rating": 5,
+      "source_document": "EX01_term_sheet.pdf",
+      "note": null
+    }
+  ],
+  "underlyings": [
+    { "code": "EX01", "name": "Example Co A", "symbol": "EXA", "initial": "100", "date": "2026-01-01", "source": "Term sheet, initial fixing table" },
+    { "code": "EX01", "name": "Example Co B", "symbol": "EXB", "initial": null, "date": "2026-01-01" }
+  ]
+}

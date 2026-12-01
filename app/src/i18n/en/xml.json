@@ -1,0 +1,16 @@
+{
+  "未知的實體 &{name};": "Unknown entity &{name};",
+  "註解沒有結束": "Unterminated comment",
+  "CDATA 沒有結束": "Unterminated CDATA",
+  "處理指令沒有結束": "Unterminated processing instruction",
+  "檔案含有 DOCTYPE 或實體宣告，不是 GnuCash 會寫的格式": "The file has a DOCTYPE or entity declaration, which GnuCash does not write",
+  "結束標籤不完整": "Incomplete end tag",
+  "標籤 </{name}> 對不上": "Mismatched tag </{name}>",
+  "空的標籤名稱": "Empty tag name",
+  "標籤 <{name}> 沒有結束": "Unterminated tag <{name}>",
+  "屬性 {name} 沒有值": "Attribute {name} has no value",
+  "屬性 {name} 的值沒有引號": "Attribute {name} is not quoted",
+  "屬性 {name} 的值沒有結束": "Unterminated value of attribute {name}",
+  "檔案在 <{name}> 裡就結束了": "The file ends inside <{name}>",
+  "沒有任何元素": "No elements"
+}

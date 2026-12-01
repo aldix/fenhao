@@ -1,0 +1,9 @@
+{
+  "還原後有 {n} 筆外鍵指向不存在的資料，已整批取消：": "After the restore {n} foreign keys point at missing rows; the whole restore was cancelled: ",
+  "不是分毫的 JSON 匯出檔（format 不符）": "Not a Fenhao JSON export (format does not match)",
+  "匯出格式版本 {v} 比這個版本認得的 {known} 新，請先更新分毫": "Export format version {v} is newer than the {known} this version knows; update Fenhao first",
+  "匯出檔的資料表版本 {v} 不對": "The export’s schema version {v} is invalid",
+  "匯出的資料表版本 {v} 比這個版本的 {latest} 新，請先更新分毫": "The export’s schema version {v} is newer than this version’s {latest}; update Fenhao first",
+  "目標帳本的資料表是第 {v} 版，不是第 {latest} 版": "The target ledger’s schema is version {v}, not {latest}",
+  "目標帳本已經有帳戶或交易；還原只能寫進空的帳本（換一個 LEDGER_HOME 或 LEDGER_DB）": "The target ledger already has accounts or transactions; a restore only goes into an empty ledger (use another LEDGER_HOME or LEDGER_DB)"
+}

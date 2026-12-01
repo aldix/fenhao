@@ -1,0 +1,14 @@
+{
+  "找不到這個帳戶": "Account not found",
+  "「{name}」不是保險類帳戶": "“{name}” is not an insurance account",
+  "對帳單日期": "Statement date",
+  "保單價值": "Policy value",
+  "找不到這筆保單價值": "Policy value not found",
+  "兩次對帳單之間，直線內插": "interpolated linearly between two statements",
+  "解約/到期領回": "surrender / maturity payout",
+  "撥回": "payout",
+  "目前價值": "Current value",
+  "估值內插": "interpolated valuation",
+  "帳戶餘額": "account balance",
+  "flow|保費": "Premium"
+}

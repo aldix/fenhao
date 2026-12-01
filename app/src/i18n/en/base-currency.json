@@ -1,0 +1,6 @@
+{
+  "台幣": "TWD",
+  "基準幣別要是三個字母的 ISO 4217 代碼，收到「{code}」": "The base currency must be a three-letter ISO 4217 code, got “{code}”",
+  "幣別 {code} 不在這個帳本的幣別表裡": "Currency {code} is not in this ledger’s currency list",
+  "這個帳本已經有帳戶或交易。改基準幣別（{from} → {to}）後，每個外幣在每個日期都要有對 {to} 的匯率；現有的匯率會交叉換算一次，換不出來的會列在帳本健康度。確定要改請加上確認。": "This ledger already has accounts or transactions. After changing the base currency ({from} → {to}), every foreign currency needs a rate against {to} on every date; the existing rates are cross-converted once, and what cannot be derived is listed on Ledger health. Confirm to go ahead."
+}

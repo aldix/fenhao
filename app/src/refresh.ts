@@ -1,0 +1,504 @@
+/**
+ * Pull fresh quotes for every auto-priced security, plus FX for every currency
+ * actually held. Taiwan listings come from one bulk call each, so the 40-odd TW
+ * holdings cost two requests, not forty.
+ */
+import type { DB } from './db.js';
+import * as D from './decimal.js';
+import { open, openLegacy, setMeta } from './db.js';
+import { refreshBondPrices } from './bonds.js';
+import { fetchFt, fetchFx, fetchYahoo, sleep } from './market.js';
+import { refreshDividendsAll } from './dividends.js';
+import { fxTable, netWorthFrom } from './networth.js';
+import { summarizeChange, type ChangeSummary } from './movers.js';
+import { refreshReferenceRates } from './rates.js';
+import { FRED_LABEL, fredCovers, refreshFredFx } from './fred.js';
+import { refreshListings } from './seed.js';
+import { disabledFeedFor, isSourceDisabled, sourceEnabled, UNOFFICIAL_SOURCES, type UnofficialSource, errorText } from './sources.js';
+import { baseCurrency } from './base-currency.js';
+import { listSep, t, tn } from './i18n/index.js';
+
+export interface RefreshResult {
+  listings: number;
+  quoted: number;
+  skipped: number;
+  failed: Array<{ name: string; source: string; symbol: string | null; error: string }>;
+  fx: number;
+  /** The base currency every FX quote below is into. */
+  baseCurrency: string;
+  /**
+   * What actually came back, so the banner can show it rather than just a count.
+   * `previous` is the last close we held *before* this one, which is what makes
+   * the list worth reading -- a column of numbers says nothing, a column of
+   * moves says which holding did something today.
+   */
+  quotes: Array<{
+    name: string;
+    symbol: string;
+    source: string;
+    currency: string;
+    price: string;
+    date: string;
+    previous: string | null;
+    intraday?: boolean;
+  }>;
+  /** `source` is 'yahoo' or a `fred:...` series id (see fred.ts). */
+  fxQuotes: Array<{ currency: string; rate: string; date: string; previous: string | null; source: string }>;
+  /**
+   * Set when a Taiwan board's bulk feed is behind the other one, or behind the
+   * session date of the TAIEX itself (both boards can lag at once), with how many
+   * holdings had to fall back to Yahoo. TWSE's OpenAPI can still be serving
+   * Friday's close at 20:25 on Monday while TPEx has the same day's -- the
+   * refresh looked successful and a TWSE holding stayed a day out of date.
+   */
+  lagging: Array<{ board: string; feedDate: string; expected: string; fellBack: number; yahooOff?: boolean }>;
+  /**
+   * What was not fetched because its source is an unofficial one that is not
+   * enabled (FENHAO_UNOFFICIAL_QUOTES). Not failures: nothing was requested.
+   * Those prices and rates stay at their last stored date.
+   */
+  disabled: Array<{ source: UnofficialSource; label: string; subjects: string[] }>;
+  bonds: { updated: number; manual: number; failed: number };
+  /** The change in net worth split into FX and per-market price moves. See movers.ts. */
+  change: ChangeSummary;
+  /**
+   * Net worth either side of this run, so the banner can answer the question the
+   * per-security list cannot: what did all of that add up to. Both computed with
+   * the same asOf (today), so the only thing that moved between them is the
+   * prices and rates this run wrote.
+   *
+   * Assets and liabilities are carried separately, not just the total: a bond
+   * repriced downwards and a mortgage mark arriving are both "net worth fell",
+   * and they are not the same event.
+   */
+  netWorth: {
+    before: { assets: D.Dec; liabilities: D.Dec; total: D.Dec };
+    after: { assets: D.Dec; liabilities: D.Dec; total: D.Dec };
+    unconvertedBefore: number;
+    unconvertedAfter: number;
+  };
+  rates: { observed: number; estimated: number } | null;
+  dividends: { yahoo: number; announced: number } | null;
+}
+
+const SHARE_SIGN: Record<string, number> = {
+  buy: 1,
+  sell: -1,
+  dividend: 0,
+  add_shares: 1,
+  remove_shares: -1,
+};
+
+/**
+ * Securities with a non-zero share count -- the only ones worth quoting.
+ *
+ * Read from this app's own `trades`, not from the AceMoney file. The previous
+ * version asked the legacy database and matched on `legacy_id`, which meant a
+ * security created *here* had no legacy row, failed the filter, and was never
+ * quoted. Stocks bought in the app landed with no price at all and the balance
+ * sheet carried them at zero.
+ *
+ * AceMoney is retired, so the ledger in front of us is the authority on what is
+ * held; it also carries every imported trade, so this is the same set for the
+ * old holdings and a correct one for the new.
+ */
+function heldSecurityIds(db: DB): Set<number> {
+  // Summed in decimal, like income.ts: a float sum of 9-dp share counts leaves
+  // residues that an epsilon has to guess around.
+  const qty = new Map<number, D.Dec>();
+  for (const r of db
+    .prepare('SELECT security_id AS sid, type, quantity FROM trades')
+    .all() as Array<{ sid: number; type: string; quantity: string | null }>) {
+    const sign = SHARE_SIGN[r.type] ?? 0;
+    if (sign) qty.set(r.sid, (qty.get(r.sid) ?? D.ZERO) + BigInt(sign) * D.parse(r.quantity ?? '0'));
+  }
+  // Same cut-off as before (|q| > 1e-9, i.e. more than one unit at scale 9):
+  // imported ledgers carry -2e-9 residues after a full redemption.
+  return new Set([...qty].filter(([, q]) => (q < 0n ? -q : q) > 1n).map(([sid]) => sid));
+}
+
+export async function refresh(opts: { verbose?: boolean; all?: boolean } = {}): Promise<RefreshResult> {
+  const db: DB = open();
+  const today = new Date().toISOString().slice(0, 10);
+  const failed: RefreshResult['failed'] = [];
+  const disabled: RefreshResult['disabled'] = [];
+  const skip = (source: UnofficialSource, subject: string) => {
+    let d = disabled.find((x) => x.source === source);
+    if (!d) disabled.push((d = { source, label: UNOFFICIAL_SOURCES[source].label, subjects: [] }));
+    d.subjects.push(subject);
+  };
+  const yahooOn = sourceEnabled('yahoo');
+
+  // Snapshot before a single price is written. Taken here rather than from the
+  // curve because the curve is rebuilt from these same prices -- comparing it
+  // with itself would always read as no change.
+  const nwBefore = netWorthFrom(db);
+  const fxBefore = fxTable(db);
+
+  // Same reasoning as the bond stage below: TWSE and TPEx are two more hosts that
+  // can hang up mid-response, and losing the whole refresh because the listings
+  // directory did is out of proportion to what it feeds (a name lookup).
+  //
+  // refreshListings settles the two boards separately and reports which one
+  // dropped, so this reports per board too. 「台股名錄：terminated」 named neither
+  // the board nor the host, which made a routine dropped connection look like
+  // the whole directory had gone.
+  let listings = 0;
+  try {
+    const r = await refreshListings(db);
+    listings = r.count;
+    for (const f of r.failed)
+      failed.push({
+        name: t('台股名錄 {board}', { board: f.board }),
+        source: f.board === 'TWSE' ? 'twse' : 'tpex',
+        symbol: null,
+        error: f.error,
+      });
+  } catch (e) {
+    failed.push({
+      name: t('台股名錄'),
+      source: 'twse/tpex',
+      symbol: null,
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
+
+  const putPrice = db.prepare(
+    `INSERT INTO security_prices (security_id, date, price, source) VALUES (?, ?, ?, ?)
+     ON CONFLICT(security_id, date) DO UPDATE SET price = excluded.price, source = excluded.source, note = NULL`,
+  );
+  const logRun = db.prepare('INSERT INTO quote_runs (ran_at, source, subject, ok, detail) VALUES (?, ?, ?, ?, ?)');
+  // Strictly earlier than the incoming date: refreshing twice in one day
+  // overwrites the same row, and comparing a close against itself reads as
+  // "nothing moved" on a day when plenty did.
+  const prevPrice = db.prepare(
+    'SELECT price FROM security_prices WHERE security_id = ? AND date < ? ORDER BY date DESC LIMIT 1',
+  );
+  const prevFx = db.prepare(
+    'SELECT rate FROM fx_rates WHERE base = ? AND quote = ? AND date < ? ORDER BY date DESC LIMIT 1',
+  );
+  const quotes: RefreshResult['quotes'] = [];
+  const fxQuotes: RefreshResult['fxQuotes'] = [];
+  const ranAt = new Date().toISOString();
+
+  const all = db
+    .prepare(
+      `SELECT id, name, quote_symbol AS symbol, quote_source AS source, currency, legacy_id, auto_quote
+         FROM securities WHERE auto_quote = 1 AND quote_symbol IS NOT NULL ORDER BY id`,
+    )
+    .all() as Array<{
+    id: number;
+    name: string;
+    symbol: string;
+    source: string;
+    currency: string;
+    legacy_id: number | null;
+    auto_quote: number;
+  }>;
+
+  // Closed positions keep their history but need no new quotes -- and three of
+  // them carry FT symbols that FT has since retired, so quoting them only
+  // manufactures failures.
+  // Structured-product underlyings are not held, but their prices decide
+  // whether the note knocks out -- so they are quoted regardless.
+  const underlyingSymbols = new Set(
+    (db.prepare('SELECT DISTINCT symbol FROM structured_underlyings').all() as Array<{ symbol: string }>).map(
+      (r) => r.symbol,
+    ),
+  );
+  const held = opts.all ? null : heldSecurityIds(db);
+  const securities = held
+    ? all.filter((s) => held.has(s.id) || underlyingSymbols.has(s.symbol))
+    : all;
+  const skipped = all.length - securities.length;
+
+  // Taiwan boards: one bulk table already fetched into tw_listings.
+  const twClose = new Map<string, { close: string | null; date: string | null; board: string }>();
+  for (const r of db.prepare('SELECT code, board, close, quote_date FROM tw_listings').all() as Array<{
+    code: string;
+    board: string;
+    close: string | null;
+    quote_date: string | null;
+  }>) {
+    if (r.close && !twClose.has(r.code)) twClose.set(r.code, { close: r.close, date: r.quote_date, board: r.board });
+  }
+
+  // The two boards trade on the same calendar, so the newer feed date is the
+  // session both should be reporting. A board behind that is lagging, not
+  // closed, and its holdings need a different source.
+  const boardDates = db
+    .prepare('SELECT board, MAX(quote_date) AS d FROM tw_listings GROUP BY board')
+    .all() as Array<{ board: string; d: string | null }>;
+  let expected = boardDates.reduce<string | null>((a, b) => (b.d && (!a || b.d > a) ? b.d : a), null);
+  // Comparing the boards with each other misses the day both are behind: on
+  // 2026-10-15 a 14:29 refresh found TWSE and TPEx still on 10-14, wrote
+  // yesterday's closes without a word, and a day the market fell read as a
+  // gain. The index's own session date settles what "today" is -- holidays
+  // included, which a weekday check would get wrong. Only after the 13:30 close,
+  // so an intraday price is never stored as the day's close.
+  //
+  // During the session the feeds still hold yesterday, and until 2026-10-30
+  // that is what got written: an 11:35 refresh on a day 台股 fell showed no 台股
+  // movement at all, while HK and US holdings moved on Yahoo's intraday prices.
+  // So while ^TWII says the session is live, TW holdings take Yahoo's intraday
+  // price too, flagged like the others, and the after-close refresh overwrites it.
+  // Both of these need Yahoo; without it the official feeds stand as they are.
+  const twNow = new Date(Date.now() + 8 * 3600_000).toISOString();
+  let twLive = false;
+  if (yahooOn && expected && twNow.slice(0, 10) > expected && twNow.slice(11, 16) >= '09:00') {
+    try {
+      const probe = await fetchYahoo('^TWII');
+      if (probe.date > expected) {
+        if (probe.intraday) twLive = true;
+        else if (twNow.slice(11, 16) >= '13:30') expected = probe.date;
+      }
+    } catch {
+      // No probe, no change: the feeds are still the best information there is.
+    }
+  }
+  const lagging: RefreshResult['lagging'] = boardDates
+    .filter((b) => b.d && expected && b.d < expected)
+    .map((b) => ({ board: b.board, feedDate: b.d!, expected: expected!, fellBack: 0, yahooOff: !yahooOn || undefined }));
+
+  let quoted = 0;
+  for (const s of securities) {
+    const off = disabledFeedFor({ quote_source: s.source, quote_symbol: s.symbol, auto_quote: s.auto_quote });
+    if (off) {
+      skip(off, s.name);
+      continue;
+    }
+    try {
+      let price: string;
+      let date: string;
+      let intraday = false;
+      if (s.source === 'twse' || s.source === 'tpex') {
+        const hit = twClose.get(s.symbol);
+        if (!hit?.close) throw new Error(t('{symbol} 不在今日名錄（可能停牌或已下市）', { symbol: s.symbol }));
+        // Bulk feed behind the session: Yahoo carries the same close under
+        // .TW/.TWO and is authoritative enough to stand in for a day.
+        const behind = expected !== null && hit.date !== null && hit.date < expected;
+        const live = twLive
+          ? await fetchYahoo(`${s.symbol}${s.source === 'twse' ? '.TW' : '.TWO'}`).catch(() => null)
+          : null;
+        if (twLive) await sleep(900);
+        if (live) {
+          ({ price, date, intraday = false } = live);
+        } else if (behind && yahooOn) {
+          const suffix = s.source === 'twse' ? '.TW' : '.TWO';
+          ({ price, date } = await fetchYahoo(`${s.symbol}${suffix}`));
+          const l = lagging.find((x) => x.board === hit.board);
+          if (l) l.fellBack++;
+          await sleep(900);
+          if (opts.verbose)
+            // i18n-ignore (terminal)
+            console.log(`  ↻ ${s.name.slice(0, 24).padEnd(26)} ${s.symbol.padEnd(10)} 名錄停在 ${hit.date}，改用 Yahoo ${price}`);
+        } else {
+          price = hit.close;
+          date = hit.date ?? today;
+        }
+      } else if (s.source === 'ft') {
+        ({ price, date } = await fetchFt(s.symbol));
+        // One request every 2-3 s to this host, as for public.com.
+        await sleep(2000 + Math.random() * 1000);
+      } else {
+        ({ price, date, intraday = false } = await fetchYahoo(s.symbol));
+        await sleep(900);
+      }
+      const was = prevPrice.get(s.id, date) as { price: string } | undefined;
+      putPrice.run(s.id, date, price, s.source);
+      logRun.run(ranAt, s.source, s.symbol, 1, null);
+      quotes.push({
+        name: s.name, symbol: s.symbol, source: s.source, currency: s.currency,
+        price, date, previous: was?.price ?? null, intraday,
+      });
+      quoted++;
+      if (opts.verbose && !(s.source === 'twse' || s.source === 'tpex') )
+        console.log(`  ✓ ${s.name.slice(0, 26).padEnd(28)} ${s.symbol.padEnd(16)} ${price}`);
+      else if (opts.verbose && date === expected)
+        console.log(`  ✓ ${s.name.slice(0, 26).padEnd(28)} ${s.symbol.padEnd(16)} ${price}`);
+    } catch (e) {
+      const msg = errorText(e);
+      failed.push({ name: s.name, source: s.source, symbol: s.symbol, error: msg });
+      logRun.run(ranAt, s.source, s.symbol, 0, msg);
+      if (opts.verbose) console.log(`  ✗ ${s.name.slice(0, 26).padEnd(28)} ${s.symbol.padEnd(16)} ${msg}`);
+    }
+  }
+
+  // Every currency that carries value, not just the ones on securities: the
+  // a bond denominated in a currency no security uses can sit on a plain cash
+  // account, so
+  // a securities-only sweep silently valued it at zero.
+  //
+  // Closed accounts count too. This used to filter them out, which was the same
+  // `is_closed = 0` that kept them off the balance sheet -- and once the balance
+  // sheet started valuing them (it should: 新加坡幣 still holds 40 SGD, 盧比 holds
+  // rupees), the page had a balance in a currency nothing ever fetched a rate
+  // for. One filter in two places is one place too many.
+  const currencies = [
+    ...new Set([
+      ...(db.prepare('SELECT DISTINCT currency AS c FROM securities').all() as Array<{ c: string }>).map((r) => r.c),
+      ...(db.prepare('SELECT DISTINCT currency AS c FROM accounts').all() as Array<{ c: string }>).map((r) => r.c),
+    ]),
+  ];
+  // Yahoo's close wins over anything stored for the same date, and the row says
+  // so: this used to update the rate alone, which left a Yahoo number labelled
+  // with whatever source had written that date first.
+  const putFx = db.prepare(
+    `INSERT INTO fx_rates (date, base, quote, rate, source) VALUES (?, ?, ?, ?, 'yahoo')
+     ON CONFLICT(date, base, quote) DO UPDATE SET rate = excluded.rate, source = excluded.source`,
+  );
+  let fx = 0;
+  // Official H.10 rates (fred.ts) are the default; Yahoo, when enabled, keeps
+  // its old role and FRED only stands in for a currency it failed on.
+  const viaFred: string[] = [];
+  const BASE_CURRENCY = baseCurrency(db);
+  for (const c of currencies) {
+    if (c === BASE_CURRENCY) continue;
+    if (!yahooOn) {
+      if (fredCovers(c, BASE_CURRENCY)) viaFred.push(c);
+      else skip('yahoo', t('匯率 {pair}（{fred} 沒有這個幣別）', { pair: `${c}/${BASE_CURRENCY}`, fred: t(FRED_LABEL) }));
+      continue;
+    }
+    try {
+      const q = await fetchFx(c, BASE_CURRENCY);
+      const was = prevFx.get(c, BASE_CURRENCY, q.date) as { rate: string } | undefined;
+      putFx.run(q.date, c, BASE_CURRENCY, q.price);
+      fxQuotes.push({ currency: c, rate: q.price, date: q.date, previous: was?.rate ?? null, source: 'yahoo' });
+      fx++;
+      if (opts.verbose) console.log(`  ✓ FX ${c}/${BASE_CURRENCY} ${q.price}`);
+      await sleep(900);
+    } catch (e) {
+      const msg = errorText(e);
+      failed.push({ name: `FX ${c}/${BASE_CURRENCY}`, source: 'yahoo', symbol: null, error: msg });
+      logRun.run(ranAt, 'yahoo', `${c}${BASE_CURRENCY}=X`, 0, msg);
+      if (fredCovers(c, BASE_CURRENCY)) viaFred.push(c);
+    }
+  }
+  if (viaFred.length) {
+    try {
+      const r = await refreshFredFx(db, viaFred);
+      for (const p of r.pairs) {
+        logRun.run(ranAt, 'fred', p.source, 1, null);
+        if (!p.latest) continue;
+        fxQuotes.push({ currency: p.currency, rate: p.latest.rate, date: p.latest.date, previous: p.previous, source: p.source });
+        fx++;
+        // i18n-ignore (terminal)
+        if (opts.verbose) console.log(`  ✓ FX ${p.currency}/${BASE_CURRENCY} ${p.latest.rate} (${p.latest.date}, ${p.source}, ${p.points} 點)`);
+      }
+      for (const f of r.failed) {
+        failed.push({ name: `FX ${f.currency}/${BASE_CURRENCY}`, source: 'fred', symbol: null, error: f.error });
+        logRun.run(ranAt, 'fred', `${f.currency}${BASE_CURRENCY}`, 0, f.error);
+      }
+    } catch (e) {
+      failed.push({ name: `FX ${viaFred.join(listSep())}`, source: 'fred', symbol: null, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  // Reference rates: a range-accrual coupon is a function of this series, so a
+  // stale rate silently turns its forecast into the maximum coupon it can never hit.
+  // Only a ledger holding a range-accrual note needs the series at all.
+  let rates: RefreshResult['rates'] = null;
+  const rangeAccrual = (
+    db.prepare("SELECT COUNT(*) AS n FROM structured_products WHERE kind = 'range_accrual'").get() as { n: number }
+  ).n;
+  if (rangeAccrual) {
+    try {
+      const r = await refreshReferenceRates(db);
+      rates = { observed: r.observed, estimated: r.estimated };
+      // A run that fell back to stored rates still updated the estimate, but it did
+      // not read the source -- report that rather than let it pass as a clean run.
+      if (r.swapError && !sourceEnabled('bluegamma')) {
+        skip('bluegamma', t('參考利率 USD SOFR CMS 10Y（以已存的觀測值與 FRED 推估）'));
+      } else if (r.swapError) {
+        failed.push({ name: t('參考利率 USD SOFR CMS 10Y（改用已存的觀測值推估）'), source: 'bluegamma', symbol: null, error: r.swapError });
+        logRun.run(ranAt, 'bluegamma', 'USD_SOFR_CMS_10Y', 0, r.swapError);
+      } else logRun.run(ranAt, 'bluegamma', 'USD_SOFR_CMS_10Y', 1, null);
+      // i18n-ignore (terminal)
+      if (opts.verbose && r.latest) console.log(`  ✓ 參考利率 10Y SOFR swap ${D.toString(D.mul(r.latest.rate, D.parse('100')), 2)}% (${r.latest.date})`);
+    } catch (e) {
+      const msg = errorText(e);
+      if (isSourceDisabled(e)) skip('bluegamma', t('參考利率 USD SOFR CMS 10Y'));
+      else {
+        failed.push({ name: t('參考利率 USD SOFR CMS 10Y'), source: 'bluegamma', symbol: null, error: msg });
+        logRun.run(ranAt, 'bluegamma', 'USD_SOFR_CMS_10Y', 0, msg);
+      }
+    }
+  }
+
+  // Ex-dividend dates: the only way the calendar knows what is coming.
+  let dividends: RefreshResult['dividends'] = null;
+  try {
+    const d = await refreshDividendsAll(db, { verbose: opts.verbose });
+    dividends = { yahoo: d.yahoo, announced: d.announced };
+    if (d.yahooDisabled) skip('yahoo', tn('除息紀錄（{n} 檔台股；除權息預告表照常更新）', d.yahooDisabled));
+    for (const f of d.failed) failed.push({ name: f.subject, source: 'yahoo-div', symbol: null, error: f.error });
+  } catch (e) {
+    failed.push({ name: t('除息事件'), source: 'yahoo-div', symbol: null, error: e instanceof Error ? e.message : String(e) });
+  }
+
+  // Wrapped, like every other stage. This one was not, and it scrapes public.com
+  // -- the flakiest source here, already good for 「頁面上找不到價格」 on
+  // several bonds. On 2026-08-26 it threw 'terminated' (undici's word for a response
+  // stream cut off mid-flight) after every quote had already been fetched and
+  // written, and the banner reported the whole refresh as failed. The prices were
+  // in the database; only the verdict was wrong.
+  let bondResult: Awaited<ReturnType<typeof refreshBondPrices>> = { updated: [], manual: [], failed: [], disabled: [] };
+  try {
+    bondResult = await refreshBondPrices(db);
+  } catch (e) {
+    failed.push({
+      name: t('債券市價'),
+      source: 'public.com',
+      symbol: null,
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
+  for (const b of bondResult.updated) {
+    logRun.run(ranAt, 'public.com', b.account, 1, null);
+    if (opts.verbose) console.log(`  ✓ 債券 ${b.account} ${b.price}`); // i18n-ignore: terminal
+  }
+  for (const b of bondResult.disabled) skip('public', b);
+  for (const b of bondResult.failed) {
+    failed.push({ name: b.account, source: 'public.com', symbol: null, error: b.error });
+    logRun.run(ranAt, 'public.com', b.account, 0, b.error);
+  }
+
+  setMeta(db, 'last_refresh', ranAt);
+  const nwAfter = netWorthFrom(db);
+  const notes: string[] = [];
+  const live = quotes.filter((q) => q.intraday);
+  if (live.length)
+    notes.push(
+      tn('{n} 檔是盤中價（{symbols}），還沒收盤 —— 收盤後再刷新一次，數字才是當天收盤', live.length, {
+        symbols: live.slice(0, 4).map((q) => q.symbol).join(listSep()) + (live.length > 4 ? '…' : ''),
+      }),
+    );
+  for (const l of lagging)
+    if (l.yahooOff) notes.push(t('{board} 名錄還停在 {date}（最近交易日 {expected}）；Yahoo 未啟用，沿用名錄收盤', { board: l.board, date: String(l.feedDate), expected: String(l.expected) }));
+    else if (l.fellBack) notes.push(tn('{board} 名錄還停在 {date}，{n} 檔改用 Yahoo 取 {expected} 收盤', l.fellBack, { board: l.board, date: String(l.feedDate), expected: String(l.expected) }));
+  const change = summarizeChange(nwBefore, nwAfter, fxBefore, fxTable(db), notes);
+  setMeta(db, 'last_refresh_change', JSON.stringify(change));
+  db.close();
+  return {
+    netWorth: {
+      before: { assets: nwBefore.assets, liabilities: nwBefore.liabilities, total: nwBefore.total },
+      after: { assets: nwAfter.assets, liabilities: nwAfter.liabilities, total: nwAfter.total },
+      unconvertedBefore: nwBefore.unconverted.length,
+      unconvertedAfter: nwAfter.unconverted.length,
+    },
+    listings,
+    quoted,
+    skipped,
+    failed,
+    fx,
+    quotes,
+    fxQuotes,
+    baseCurrency: BASE_CURRENCY,
+    lagging,
+    disabled,
+    rates,
+    dividends,
+    bonds: { updated: bondResult.updated.length, manual: bondResult.manual.length, failed: bondResult.failed.length },
+    change,
+  };
+}

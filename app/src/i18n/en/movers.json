@@ -1,0 +1,16 @@
+{
+  "匯率": "FX rate",
+  "台股": "TW stocks",
+  "美股": "US stocks",
+  "港股": "HK stocks",
+  "其他股票": "Other stocks",
+  "基金": "Funds",
+  "債券": "Bonds",
+  "結構型商品": "Structured notes",
+  "保險": "Insurance",
+  "退休金": "Pension",
+  "貸款": "Loans",
+  "不動產": "Real estate",
+  "其他": "Other",
+  "{currency} 匯率": "{currency} rate"
+}

@@ -1,0 +1,18 @@
+/* The login page (auth.ts). Served before the passcode check: it holds no ledger data. */
+:root{color-scheme:light;--plane:#f9f9f7;--surface:#fcfcfb;--ink:#0b0b0b;--muted:#898781;
+  --rule:rgba(11,11,11,.12);--bad:#d03b3b}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--plane:#0d0d0d;--surface:#1a1a19;
+  --ink:#fff;--muted:#898781;--rule:rgba(255,255,255,.14);--bad:#e66767}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--plane);color:var(--ink);
+  font:14px/1.5 system-ui,-apple-system,"Noto Sans TC",sans-serif;padding:24px}
+form{background:var(--surface);border:1px solid var(--rule);border-radius:14px;
+  padding:28px 26px;width:100%;max-width:340px}
+h1{font-size:17px;font-weight:620;margin:0 0 4px}
+p{color:var(--muted);font-size:12.5px;margin:0 0 20px}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+input{width:100%;font:inherit;font-size:16px;padding:11px 13px;border-radius:9px;
+  border:1px solid var(--rule);background:var(--plane);color:var(--ink)}
+button{width:100%;margin-top:14px;font:inherit;font-size:15px;font-weight:600;padding:11px;
+  border-radius:9px;border:1px solid var(--ink);background:var(--ink);color:var(--plane);cursor:pointer}
+.err{color:var(--bad);font-size:12.5px;margin:12px 0 0}

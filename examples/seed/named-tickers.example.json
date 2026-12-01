@@ -1,0 +1,4 @@
+{
+  "_comment": "Holdings imported without a ticker but identifiable by name: stripped, lower-cased security name -> Yahoo symbol. Each entry should be verified (e.g. a recorded price matching that symbol's close).",
+  "example corp": "EXMP"
+}

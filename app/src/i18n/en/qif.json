@@ -1,0 +1,58 @@
+{
+  "股票分割（StkSplit）：QIF 沒有一致的比例寫法，請匯入後用「增加股數」補上": "Stock split (StkSplit): QIF has no consistent way to write the ratio; add the shares with “Add shares” after importing",
+  "放空（ShtSell）：分毫沒有空頭部位": "Short sale (ShtSell): Fenhao has no short positions",
+  "回補（CvrShrt）：分毫沒有空頭部位": "Cover short (CvrShrt): Fenhao has no short positions",
+  "員工認股權授予（Grant）：不是持股": "Option grant (Grant): not a holding",
+  "認股權既得（Vest）：不是持股": "Option vest (Vest): not a holding",
+  "履約（Exercise）：請匯入後記成買進": "Exercise: record it as a buy after importing",
+  "認股權失效（Expire）": "Option expired (Expire)",
+  "提醒（Reminder）：不是交易": "Reminder: not a transaction",
+  "不認得的投資動作「{action}」，沒有匯入": "Unknown investment action “{action}”, not imported",
+  "（空白）": "(blank)",
+  "這不是 QIF 檔：找不到任何 !Type 或 !Account 標頭": "Not a QIF file: no !Type or !Account header found",
+  "QIF 匯入": "QIF import",
+  "QIF 檔裡沒有任何帳戶的交易（!Type:Bank、!Type:Invst…）": "The QIF file has no account transactions (!Type:Bank, !Type:Invst…)",
+  "{account}，第 {line} 行": "{account}, line {line}",
+  "日期看不懂：「{raw}」（日期格式 {format}）": "Unreadable date: “{raw}” (date format {format})",
+  "沒有日期": "No date",
+  "金額看不懂：「{raw}」": "Unreadable amount: “{raw}”",
+  "沒有金額": "No amount",
+  "分割合計與總額的差額": "Difference between the splits and the total",
+  "{ref}：分割加總與總額差 {diff}，差額記成未分類": "{ref}: the splits differ from the total by {diff}; the difference is recorded uncategorised",
+  "{action} 沒有標的（Y 欄）": "{action} has no security (Y field)",
+  "{action} 沒有寫轉出入的帳戶（L 欄應是 [帳戶]）": "{action} names no transfer account (the L field should be [account])",
+  "{ref}：ShrsIn 記成「增加股數」，成本為 0（分毫的 add_shares 沒有成本；原始成本 {cost}）": "{ref}: ShrsIn recorded as “Add shares” at cost 0 (Fenhao’s add_shares has no cost; original cost {cost})",
+  "{n} 筆轉帳在對方帳戶的明細裡找不到對應的一筆：照這一邊匯入，對方帳戶的對帳會顯示差額": {
+    "one": "{n} transfer has no counterpart in the other account’s register: imported from this side; the other account’s reconciliation will show the difference",
+    "other": "{n} transfers have no counterpart in the other account’s register: imported from this side; the other account’s reconciliation will show the difference"
+  },
+  "{name}（只出現在轉帳裡）": "{name} (only in transfers)",
+  "轉帳對象": "transfer counterpart",
+  "帳戶「{name}」列在帳戶清單裡但沒有任何交易，沒有建立": "Account “{name}” is in the account list but has no transactions; not created",
+  "{n} 筆價格對不到有交易的標的或看不懂，沒有匯入（價格不影響餘額）": {
+    "one": "{n} price matches no traded security or is unreadable; not imported (prices do not affect balances)",
+    "other": "{n} prices match no traded security or are unreadable; not imported (prices do not affect balances)"
+  },
+  "{n} 個欄位帶有 Class（/類別）：分毫沒有 Class，只用分類": {
+    "one": "{n} field carries a Class (/class): Fenhao has no classes, only categories",
+    "other": "{n} fields carry a Class (/class): Fenhao has no classes, only categories"
+  },
+  "{n} 筆記憶交易（Memorized）是範本，不是帳，沒有匯入": {
+    "one": "{n} memorized transaction is a template, not an entry; not imported",
+    "other": "{n} memorized transactions are templates, not entries; not imported"
+  },
+  "Class 清單 {n} 筆沒有匯入": {
+    "one": "Class list: {n} item not imported",
+    "other": "Class list: {n} items not imported"
+  },
+  "{n} 筆金額為 0 的交易沒有匯入（不影響餘額）": {
+    "one": "{n} zero-amount transaction not imported (does not affect balances)",
+    "other": "{n} zero-amount transactions not imported (they do not affect balances)"
+  },
+  "{section} 區段 {n} 筆沒有匯入（分毫不認得這種內容）": {
+    "one": "{section} section: {n} record not imported (Fenhao does not know this content)",
+    "other": "{section} section: {n} records not imported (Fenhao does not know this content)"
+  },
+  "root|收入": "Income",
+  "root|支出": "Expenses"
+}

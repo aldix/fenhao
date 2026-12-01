@@ -1,0 +1,5 @@
+{
+  "通行碼至少要 {n} 個字": "The passcode needs at least {n} characters",
+  "通行碼不能有換行": "The passcode cannot contain a line break",
+  "通行碼由環境變數 LEDGER_PASSCODE 設定，請改那裡": "The passcode comes from the LEDGER_PASSCODE environment variable: change it there"
+}

@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: npm test (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --no-audit --no-fund
+      # Typecheck, demo ledger, baseline + verify, every route, sanity checks,
+      # unofficial-source gating. FENHAO_OFFLINE=1 is set by the script itself.
+      - run: npm test
+        env:
+          FENHAO_OFFLINE: '1'
+      # The built-in lint checks structure; the real bean-check is the authority.
+      - name: Validate the Beancount export with bean-check
+        env:
+          FENHAO_OFFLINE: '1'
+          DEMO_TODAY: '2026-11-05'
+        run: |
+          export LEDGER_HOME="$RUNNER_TEMP/bean"
+          npm run -s init
+          npm run -s demo
+          npm run -s export -- --format beancount --out "$RUNNER_TEMP/demo.beancount"
+          pip install --quiet beancount
+          bean-check "$RUNNER_TEMP/demo.beancount"
+
+  docker:
+    name: Docker image (build and smoke test, no push)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Public logs and artifacts: no build record upload or summary, and no
+    # provenance, whose metadata carries the push event (pusher email included).
+    # provenance: false drops the attestation only; the metadata the action
+    # prints keeps its own provenance unless BUILDX_METADATA_PROVENANCE is off.
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: false
+      DOCKER_BUILD_SUMMARY: false
+      BUILDX_METADATA_PROVENANCE: disabled
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build linux/amd64 and load it
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          tags: fenhao:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test the demo ledger in a container
+        run: |
+          docker run -d --name fenhao-ci -e DEMO=1 -p 127.0.0.1:4321:4321 fenhao:ci
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://localhost:4321/login; then break; fi
+            sleep 2
+          done
+          docker logs fenhao-ci
+          # From the host: Host "localhost" is allowed; an unknown Host is refused.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:4321/login)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://localhost:4321/login)" = 421
+          # Inside: log in with the generated passcode (printed once in the log; the
+          # server keeps only its hash) and GET every route.
+          pc=$(docker logs fenhao-ci 2>&1 | sed -n 's/^fenhao: generated a passcode for the web UI: //p' | head -n 1)
+          test -n "$pc"
+          docker exec fenhao-ci sh -c 'head -n 1 "$LEDGER_HOME/.passcode"' | grep -q '^scrypt\$1\$'
+          docker exec -e LEDGER_PASSCODE="$pc" fenhao-ci npm test -- --smoke http://127.0.0.1:4321
+      - name: Container logs
+        if: always()
+        run: docker logs fenhao-ci || true
+      - name: Build linux/arm64 (no load)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          push: false
+          provenance: false
+          cache-from: type=gha

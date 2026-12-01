@@ -1,0 +1,8 @@
+{
+  "消費日格式須為 YYYY-MM-DD": "The purchase date must be YYYY-MM-DD",
+  "首期扣款日格式須為 YYYY-MM-DD": "The first payment date must be YYYY-MM-DD",
+  "期數必須是 1–36": "The number of instalments must be 1–36",
+  "金額必須是數字": "The amount must be a number",
+  "繳款日必須是 1–31": "The due day must be 1–31",
+  "結帳日必須是 1–31": "The closing day must be 1–31"
+}

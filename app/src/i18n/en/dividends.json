@@ -1,0 +1,13 @@
+{
+  "{what}只能是數字": "{what} must be a number",
+  "日期格式須為 YYYY-MM-DD": "The date must be YYYY-MM-DD",
+  "配息金額": "The distribution",
+  "手續費": "Commission",
+  "配股股數": "The stock dividend",
+  "配息與配股都是 0，沒有東西可以記": "Both the cash and the stock dividend are 0: nothing to record",
+  "手續費比配息還多，請確認金額": "The fee exceeds the distribution; check the amounts",
+  "找不到這檔證券的持有帳戶": "No account holds this security",
+  "找不到要匯入的銀行帳戶": "Bank account to pay into not found",
+  "{name} {date} 除息": "{name} ex-dividend {date}",
+  "除權除息預告表": "Ex-dividend announcements (TWSE/TPEx)"
+}

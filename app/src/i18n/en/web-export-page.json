@@ -1,0 +1,13 @@
+{
+  "匯出": "Export",
+  "整本帳隨時帶得走：{acc} 個帳戶、{tx} 筆交易。檔案在下載時從資料庫產生。": "Take the whole ledger with you at any time: {acc} accounts, {tx} transactions. Files are built from the database when you download them.",
+  "下載": "Download",
+  "完整備份 JSON": "Full backup (JSON)",
+  "所有重建帳本需要的資料表（含週期收支、證券、報價、匯率、對帳基準、匯入紀錄）與種子檔，格式版本 {fv}、資料表版本 {sv}。用 <code>npm run import-json</code> 還原到空的帳本。": "Every table needed to rebuild the ledger (including recurring bills, securities, prices, FX rates, the balance baseline and import history) and the seed files; format version {fv}, schema version {sv}. Restore into an empty ledger with <code>npm run import-json</code>.",
+  "交易明細 CSV": "Transactions (CSV)",
+  "每個分類一列（分割交易攤平），金額正負號同帳本：支出負、收入正、轉帳從「帳戶」流出。UTF-8（含 BOM，Excel 直接開）。不含週期收支樣板。": "One row per category (split transactions flattened), signs as in the ledger: expenses negative, income positive, transfers flowing out of “account”. UTF-8 with BOM (opens directly in Excel). Recurring-bill templates are not included.",
+  "帳戶（含開戶日與幣別）、每筆交易以原幣記帳、跨幣別轉帳帶匯率、投資以成本 <code>{}</code> 與價格 <code>@</code> 記、報價與匯率。房產估值、貸款攤還、保單與債券市價不是交易，只在 JSON 裡。": "Accounts (with open date and currency), every transaction in its own currency, cross-currency transfers with their rate, investments with cost <code>{}</code> and price <code>@</code>, prices and FX rates. Property valuations, loan schedules and policy and bond marks are not transactions; they are only in the JSON.",
+  "還原": "Restore",
+  "把 JSON 還原到一個新的、空的帳本：": "Restore the JSON into a new, empty ledger:",
+  "還原只寫進沒有帳戶與交易的帳本；匯出檔帶著當時的對帳基準，所以 verify 會逐一比對每個帳戶的餘額。": "A restore only writes into a ledger with no accounts or transactions; the export carries its balance baseline, so verify checks every account’s balance against it."
+}

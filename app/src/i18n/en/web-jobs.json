@@ -1,0 +1,69 @@
+{
+  "FENHAO_OFFLINE 已設定：不抓報價與匯率": "FENHAO_OFFLINE is set: no prices or FX rates are fetched",
+  "抓取台股名錄與報價…": "Fetching the Taiwan listings and prices…",
+  "尚未更新過報價": "Prices never refreshed",
+  "報價 剛剛更新": "Prices just refreshed",
+  "報價 {n} 分鐘前": {
+    "one": "Prices {n} min ago",
+    "other": "Prices {n} min ago"
+  },
+  "報價 {n} 小時前": {
+    "one": "Prices {n} hour ago",
+    "other": "Prices {n} hours ago"
+  },
+  "報價 {date}": "Prices {date}",
+  "對方網站中途斷線 —— 不是帳本的問題。已經抓到的都寫進去了，重跑一次通常就好。": "The source site dropped the connection — not a problem with the ledger. Everything fetched so far was saved; running it again usually works.",
+  "正在更新報價與匯率…": "Refreshing prices and FX rates…",
+  "{n} 秒": {
+    "one": "{n} s",
+    "other": "{n} s"
+  },
+  "頁面會自動重新整理，可以先去做別的事": "The page reloads by itself; feel free to do something else meanwhile",
+  "更新失敗：{error}": "Refresh failed: {error}",
+  "{n} 檔失敗": {
+    "one": "{n} failed",
+    "other": "{n} failed"
+  },
+  "已更新：報價 {quoted} 檔 · 匯率 {fx} 組 · 債券 {bonds} 檔": "Refreshed: {quoted} prices · {fx} FX rates · {bonds} bonds",
+  " · 參考利率 {n} 天": {
+    "one": " · reference rates {n} day",
+    "other": " · reference rates {n} days"
+  },
+  "淨資產變化：{line}": "Net worth change: {line}",
+  "為什麼變了": "Why it changed",
+  "{board} 名錄還停在 {feed}，最近交易日是 {expected}": "The {board} listing is still at {feed}; the last trading day was {expected}",
+  "，Yahoo 未啟用，沿用名錄收盤": "; Yahoo is not enabled, so the listing's close is kept",
+  "，{n} 檔改用 Yahoo 取當日收盤": {
+    "one": "; {n} security took the day's close from Yahoo",
+    "other": "; {n} securities took the day's close from Yahoo"
+  },
+  "<b>價格來源未啟用</b>（非官方來源預設關閉，價格停在最後一次取得的日期）：": "<b>Price sources not enabled</b> (unofficial sources are off by default; prices stay at the date they were last fetched): ",
+  "{n} 項": {
+    "one": "{n} item",
+    "other": "{n} items"
+  },
+  "（{list}）": " ({list})",
+  " 等": " and more",
+  "；": "; ",
+  "要啟用，設定 <code>{env}={codes}</code>（或 <code>all</code>）後重新啟動。": "To enable them, set <code>{env}={codes}</code> (or <code>all</code>) and restart.",
+  "新": "new",
+  "總資產變化": "Change in totals",
+  "刷新前": "Before",
+  "刷新後": "After",
+  "差額": "Change",
+  "資產": "Assets",
+  "負債": "Liabilities",
+  "淨資產": "Net worth",
+  "⚠ 這次有幣別掉了匯率（{before} → {after} 種），上面的差額不完整，不要當成真的漲跌。": "⚠ A currency lost its rate in this run ({before} → {after}); the changes above are incomplete and are not a real gain or loss.",
+  "報價 {n} 檔": {
+    "one": "{n} price",
+    "other": "{n} prices"
+  },
+  "匯率 {n} 組": {
+    "one": "{n} FX rate",
+    "other": "{n} FX rates"
+  },
+  "這次沒有抓到任何報價。": "No prices were fetched this time.",
+  "{name}：{error}": "{name}: {error}",
+  "　": " · "
+}

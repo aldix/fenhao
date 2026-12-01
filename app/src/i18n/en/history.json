@@ -1,0 +1,4 @@
+{
+  "FRED H.10 沒有這個幣別": "FRED H.10 does not publish this currency",
+  "{reason}；匯率改用 FRED H.10 回補": "{reason}; FX history backfilled from FRED H.10 instead"
+}

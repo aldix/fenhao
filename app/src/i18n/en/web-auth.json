@@ -1,0 +1,9 @@
+{
+  "通行碼由環境變數 LEDGER_PASSCODE 設定，請改那裡再重新啟動": "The passcode comes from the LEDGER_PASSCODE environment variable: change it there and restart",
+  "目前的通行碼不對": "The current passcode is wrong",
+  "兩次輸入的新通行碼不一樣": "The two new passcodes do not match",
+  "分毫 Fenhao": "Fenhao",
+  "這台裝置需要通行碼，記住 {days} 天。": "This device needs the passcode. It is remembered for {days} days.",
+  "通行碼": "Passcode",
+  "進入": "Enter"
+}

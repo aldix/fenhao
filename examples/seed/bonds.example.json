@@ -1,0 +1,24 @@
+[
+  {
+    "_comment": "One entry per bond account. `account` must equal the account name in the ledger. face_value is integer minor units (cents); rates and prices are decimal strings. `source`/`note` record where each figure came from.",
+    "account": "Bond_Example Corp 2035",
+    "issuer": "Example Corp",
+    "identifier": null,
+    "face_value": 1000000,
+    "coupon_rate": "0.05",
+    "coupon_frequency": 2,
+    "maturity_date": "2035-06-15",
+    "market_price": "98.5",
+    "market_price_date": "2026-01-31",
+    "market_ytm": null,
+    "price_source": "statement",
+    "quote_url": null,
+    "source": "Coupon and maturity from the purchase confirmation",
+    "note": null,
+    "coupon_stepped": true,
+    "coupon_steps": [
+      { "from": "2025-06-15", "rate": "0.05" },
+      { "from": "2030-06-15", "rate": "0.03" }
+    ]
+  }
+]

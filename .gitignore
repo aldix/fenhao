@@ -1,0 +1,40 @@
+# Ledger data never goes into version control.
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Default LEDGER_HOME: all instance state -- ledger.sqlite, acemoney.sqlite,
+# demo.sqlite, .passcode, access.log, export/, backups/, seed/*.json.
+app/data/
+
+# Older checkouts kept state in the tree (app/ledger.sqlite, app/.passcode,
+# ./export/, ./acemoney.sqlite). Still ignored so a leftover is never committed.
+
+# Raw financial documents: exports, statements, prospectuses, policies.
+export/
+*.amj
+*.pdf
+*.xls
+*.xlsx
+
+# Passcode, access log, backups, local tooling state.
+.passcode
+.session-secret
+access.log
+*.log
+backups/
+.claude/
+
+# Private research notes for preparing the public release.
+.research/
+
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local agent notes about this instance (see CLAUDE.md).
+CLAUDE.local.md
+
+# Agent work log and handover notes (private, see CLAUDE.local.md).
+.agent/

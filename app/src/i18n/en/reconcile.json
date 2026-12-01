@@ -1,0 +1,25 @@
+{
+  "帳單合計 {statement}     帳本合計 {ledger}     差額 {difference}": "Statement total {statement}     ledger total {ledger}     difference {difference}",
+  "對上 {matched} 筆 · 金額不符 {mismatched} 筆 · 帳本漏記 {missing} 筆 · 帳本多出 {extra} 筆": "Matched {matched} · amount differs {mismatched} · missing from ledger {missing} · extra in ledger {extra}",
+  "【可能是同一筆】日期相同但金額差很多 — 先查這些": "[Possibly the same entry] Same date but very different amounts: check these first",
+  "帳單 {statement}  帳本 {ledger} (#{id} {date})  差 {delta}": "statement {statement}  ledger {ledger} (#{id} {date})  off by {delta}",
+  "帳單：{text}": "statement: {text}",
+  "帳本：{category} {comment}": "ledger: {category} {comment}",
+  "【帳本漏記】帳單上有，帳本沒有 — 需要補記": "[Missing from ledger] On the statement, not in the ledger: needs recording",
+  "【金額不符】對到了但數字不一樣 — 可能是分期、外幣結匯或打錯": "[Amount differs] Matched but the numbers differ: perhaps an instalment, a currency conversion or a typo",
+  "【帳本多出】帳本有，帳單沒有 — 記錯卡、日期跨期、或重複記": "[Extra in ledger] In the ledger, not on the statement: wrong card, a date across periods, or recorded twice",
+  "（另有 {n} 筆金額相符但日期差 1–{days} 天，屬正常）": {
+    "one": "({n} more matches in amount with dates 1–{days} days apart, which is normal)",
+    "other": "({n} more match in amount with dates 1–{days} days apart, which is normal)"
+  },
+  "分期帳單對帳": "instalment statement reconciliation",
+  "分期未到期合計 {plans}     帳本餘額 {ledger}     差額 {difference}": "Instalments outstanding {plans}     ledger balance {ledger}     difference {difference}",
+  "⚠ 帳單印的未到期總額 {amount} 與各期加總不符": "⚠ The outstanding total printed on the statement, {amount}, does not equal the sum of the instalments",
+  "本期各期款加總 {instalments}     帳單應繳 {statement}": "This period's instalments {instalments}     statement amount due {statement}",
+  "⚠ 不符": "⚠ differs",
+  "分期方案 {matched} 筆對到原始消費 · 找不到原始消費 {unbacked} 筆 · 帳本多出 {extra} 筆": "Plans matched to a purchase {matched} · purchase not found {unbacked} · extra in ledger {extra}",
+  "【已對上】": "[Matched]",
+  "剩 {n} 期  未到期 {amount}": "{n} left  outstanding {amount}",
+  "【帳本漏記原始消費】帳單有分期方案，帳本找不到那筆消費": "[Purchase missing from ledger] The statement has an instalment plan, the ledger has no such purchase",
+  "【帳本多出】期間內的消費，帳單上沒有對應的分期方案（可能已繳完）": "[Extra in ledger] Purchases in the period with no instalment plan on the statement (perhaps already paid off)"
+}

@@ -1,0 +1,82 @@
+{
+  "基準對帳": "Baseline check",
+  "還沒切基準（npm run baseline）": "No baseline cut yet (npm run baseline)",
+  "{date} 之前有 {n} 個帳戶的餘額跟凍結的基準不同": {
+    "one": "{n} account's balance before {date} differs from the frozen baseline",
+    "other": "{n} accounts' balances before {date} differ from the frozen baseline"
+  },
+  "{n} 個帳戶到 {date} 的餘額都沒變": {
+    "one": "{n} account unchanged up to {date}",
+    "other": "All {n} accounts unchanged up to {date}"
+  },
+  "餘額核對": "Balance assertions",
+  "還沒有任何核對：到帳戶頁輸入對帳單上的餘額": "No assertions yet: enter a statement balance on an account page",
+  "{n} 筆對不上：{list}": {
+    "one": "{n} does not match: {list}",
+    "other": "{n} do not match: {list}"
+  },
+  " 等": " and more",
+  "{n} 筆都對得上": {
+    "one": "{n} matches",
+    "other": "All {n} match"
+  },
+  "分類角色": "Category roles",
+  "{roles} 沒有對應的分類": "{roles}: no category assigned",
+  "用得到的角色都有對應的分類": "Every role in use has a category",
+  "匯率": "FX rate",
+  "{currencies} 沒有匯率，淨資產不完整": "No rate for {currencies}: net worth is incomplete",
+  "每個幣別都換算得出來": "Every currency converts",
+  "歷史匯率": "FX history",
+  "{currency} 從 {first} 起用，對 {base} 的匯率 {rate} 才有": "{currency} used from {first}, but its {base} rate starts {rate}",
+  "{currency} 沒有任何對 {base} 的匯率": "{currency} has no {base} rate at all",
+  "；之前的換算是近似值（npm run backfill 可補）": "; conversions before that are approximate (npm run backfill fills them)",
+  "每個幣別從第一筆起都有對 {base} 的匯率": "Every currency has a {base} rate from its first entry",
+  "報價": "Prices",
+  "{n} 個部位沒有可用報價": {
+    "one": "{n} holding has no usable price",
+    "other": "{n} holdings have no usable price"
+  },
+  "每個部位都有報價": "Every holding is priced",
+  "報價日期": "Price dates",
+  "{n} 檔超過 {days} 天沒更新，最舊 {date}（{name}）": {
+    "one": "{n} security not updated for over {days} days, oldest {date} ({name})",
+    "other": "{n} securities not updated for over {days} days, oldest {date} ({name})"
+  },
+  "持有的上市標的都在 {days} 天內有報價": "Every listed holding has a price from the last {days} days",
+  "匯率日期": "FX dates",
+  "（官方 H.10 通常晚 4–10 天）": " (the official H.10 is usually 4–10 days late)",
+  "持有的外幣匯率都在 {days} 天內": "Every held currency has a rate from the last {days} days",
+  "價格來源": "Price sources",
+  "{sources} 未啟用": "{sources} not enabled",
+  "{source}（{what}）": "{source} ({what})",
+  "可能重複": "Possible duplicates",
+  "{n} 組可能重複記帳": {
+    "one": "{n} possible duplicate",
+    "other": "{n} possible duplicates"
+  },
+  "最近 60 天沒有疑似重複": "No suspected duplicates in the last 60 days",
+  "週期金額": "Recurring amounts",
+  "{n} 筆週期收支的金額變了，樣板還是舊的": {
+    "one": "{n} recurring bill changed amount; its template still has the old one",
+    "other": "{n} recurring bills changed amount; their templates still have the old one"
+  },
+  "週期收支的金額跟最近入帳一致": "Recurring amounts match the latest postings",
+  "未分類": "Uncategorised",
+  "近 12 個月 {n} 筆收支沒有分類": {
+    "one": "{n} income or expense entry in the last 12 months has no category",
+    "other": "{n} income and expense entries in the last 12 months have no category"
+  },
+  "近 12 個月的收支都有分類": "Every income and expense entry in the last 12 months has a category",
+  "週期收支": "Recurring bills",
+  "{n} 筆到期還沒過帳": {
+    "one": "{n} due and not posted",
+    "other": "{n} due and not posted"
+  },
+  "沒有過期沒過帳的週期收支": "No overdue unposted bills",
+  "通行碼": "Passcode",
+  "通行碼少於 {n} 個字，建議換一組": "The passcode is shorter than {n} characters; consider a new one",
+  "通行碼只存雜湊，長度足夠": "Stored only as a hash, long enough",
+  "貸款過路帳戶": "Loan clearing accounts",
+  "{account}：{balance} {currency}。可能原因：期初非零、撥款記成轉入、還款少記一腿。貸款本金已另外計入淨資產。": "{account}: {balance} {currency}. Possible causes: a nonzero opening balance, loan proceeds recorded as a transfer in, or an incomplete repayment. Loan principal is already included separately in net worth.",
+  "貸款連結帳戶的餘額都是零": "All linked loan accounts have zero balances"
+}

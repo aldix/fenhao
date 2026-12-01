@@ -1,0 +1,8 @@
+{
+  "找不到這個帳戶": "Account not found",
+  "日期「{date}」不是有效的日期（格式 YYYY-MM-DD）": "“{date}” is not a valid date (format YYYY-MM-DD)",
+  "對帳單餘額": "Statement balance",
+  "對帳單餘額最多兩位小數": "The statement balance can have at most two decimal places",
+  "對帳單餘額太大了": "The statement balance is too large",
+  "找不到這筆核對": "Balance assertion not found"
+}

@@ -1,0 +1,19 @@
+{
+  "美股、港股報價、當日匯率（預設用官方 FRED H.10）、歷史價格、除息紀錄": "US and HK stock prices, same-day FX rates (official FRED H.10 by default), price history, dividend history",
+  "FT 基金頁": "FT fund pages",
+  "境外基金淨值": "offshore fund NAVs",
+  "public.com 債券頁": "public.com bond pages",
+  "債券市價": "bond prices",
+  "10 年期 SOFR 交換利率": "10-year SOFR swap rate",
+  "價格來源未啟用：{source} 是非官方來源，預設關閉（設定 {env}={id} 啟用）": "Price source not enabled: {source} is an unofficial source, off by default (set {env}={id} to enable it)",
+  "{n} 檔持股": {
+    "one": "{n} holding",
+    "other": "{n} holdings"
+  },
+  "匯率 {list}": "FX rates {list}",
+  "{n} 檔債券市價": {
+    "one": "{n} bond price",
+    "other": "{n} bond prices"
+  },
+  "參考利率 {list}": "reference rates {list}"
+}

@@ -1,0 +1,49 @@
+{
+  "解壓縮後超過 {mb} MB": "Larger than {mb} MB once decompressed",
+  "解壓縮失敗：{msg}": "Decompression failed: {msg}",
+  "這不是 GnuCash 檔（找不到 <gnc-v2>）": "Not a GnuCash file (no <gnc-v2> found)",
+  "這不是 GnuCash 的 SQLite 檔（沒有 {table} 表）": "Not a GnuCash SQLite file (no {table} table)",
+  "（無說明）": "(no description)",
+  "沒有交易日期": "No transaction date",
+  "分錄指到不存在的科目": "A split points at an account that does not exist",
+  "股票科目直接放在最上層，沒有上層帳戶可以當投資帳戶": "A stock account sits at the top level, with no parent to act as the investment account",
+  "一筆交易裡有不只一檔標的的股數變動（換股、合併）：請匯入後手動記": "One transaction changes the shares of more than one security (an exchange or merger): record it by hand after importing",
+  "交易幣別 {currency} 與投資帳戶「{name}」的幣別 {commodity} 不同": "Transaction currency {currency} differs from the currency {commodity} of investment account “{name}”",
+  "{ref}：期初股數記成「增加股數」，成本為 0（分毫的 add_shares 沒有成本）": "{ref}: opening shares recorded as “Add shares” at cost 0 (Fenhao’s add_shares has no cost)",
+  "標的股數變動但沒有現金，也不是配息再投入": "Shares change with no cash, and it is not a reinvested distribution",
+  "買賣交易裡有權益科目分錄": "A trade has a split to an equity account",
+  "買進交易裡有收入分錄": "A buy has a split to an income account",
+  "權益科目": "Equity account",
+  "分錄借貸不平衡（GnuCash 檔本身的問題），沒有匯入": "The splits do not balance (a problem in the GnuCash file itself); not imported",
+  "{n} 筆價格不是帳上標的、幣別不同或看不懂，沒有匯入（價格不影響餘額）": {
+    "one": "{n} price is not for a held security, is in another currency or is unreadable; not imported (prices do not affect balances)",
+    "other": "{n} prices are not for held securities, are in another currency or are unreadable; not imported (prices do not affect balances)"
+  },
+  "{n} 個只有金額沒有股數的股票分錄（GnuCash 的已實現損益調整）沒有匯入：分毫從買賣自己算損益": {
+    "one": "{n} stock split with a value but no shares (a GnuCash realised-gain adjustment) not imported: Fenhao works out gains from the trades",
+    "other": "{n} stock splits with a value but no shares (GnuCash realised-gain adjustments) not imported: Fenhao works out gains from the trades"
+  },
+  "{n} 筆賣出交易裡的資本利得分錄併入賣出價金（分毫從成本自己算已實現損益）": {
+    "one": "{n} capital-gain split in a sale folded into the proceeds (Fenhao works out realised gains from cost)",
+    "other": "{n} capital-gain splits in sales folded into the proceeds (Fenhao works out realised gains from cost)"
+  },
+  "{n} 筆交易只在收入／支出／權益科目之間移動，沒有動到任何帳戶，沒有匯入（不影響餘額）": {
+    "one": "{n} transaction moves only between income, expense and equity accounts, touching no account; not imported (does not affect balances)",
+    "other": "{n} transactions move only between income, expense and equity accounts, touching no account; not imported (they do not affect balances)"
+  },
+  "{n} 筆排程交易（Scheduled Transactions）沒有匯入：請在「週期」頁重建": {
+    "one": "{n} scheduled transaction not imported: recreate it on the Recurring bills page",
+    "other": "{n} scheduled transactions not imported: recreate them on the Recurring bills page"
+  },
+  "{n} 筆排程範本交易不是帳，沒有匯入": {
+    "one": "{n} scheduled-transaction template is not an entry; not imported",
+    "other": "{n} scheduled-transaction templates are not entries; not imported"
+  },
+  "{n} 份預算沒有匯入": {
+    "one": "{n} budget not imported",
+    "other": "{n} budgets not imported"
+  },
+  "交易科目（Trading accounts）只用來平衡換匯，沒有匯入；各帳戶仍收到自己的實際金額": "Trading accounts only balance currency exchanges and are not imported; each account still gets its own actual amount",
+  "root|收入": "Income",
+  "root|支出": "Expenses"
+}

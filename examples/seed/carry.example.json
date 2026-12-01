@@ -1,0 +1,10 @@
+{
+  "_comment": "Optional: a loan whose proceeds were invested, for the /carry page (income vs interest). loanId is the id in the loans table; loanAccount is the ledger liability account; incomeAccounts are the accounts the investments pay into; extraIncomeIds are extra income transaction ids that belong to this money.",
+  "title": "Example: borrowed to invest",
+  "loanId": 1,
+  "loanAccount": "Mortgage",
+  "converted": { "date": "2026-01-02", "twd": "300000", "foreign": "10000", "currency": "USD", "rate": "30" },
+  "incomeAccounts": ["Note_EX01"],
+  "extraIncomeIds": [],
+  "note": "Proceeds converted to USD and put into one note"
+}

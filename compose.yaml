@@ -1,0 +1,45 @@
+# Fenhao with Docker Compose.
+#
+#   docker compose up -d
+#   docker compose logs fenhao      # the generated passcode is printed on first start (once)
+#   open http://localhost:4321
+#
+# The ledger lives in the named volume `fenhao-data` (mounted at /data, which is
+# LEDGER_HOME). Back it up with `docker compose exec fenhao npm run backup`
+# (snapshots go to /data/backups) or by copying the volume.
+#
+# The port is published on the host's loopback only, so only this machine can
+# reach it. To use it from a phone or another computer, change the port line to
+# "4321:4321" and add the names you will type in the browser to
+# FENHAO_ALLOWED_HOSTS (the server answers 421 to any other Host). See
+# docs/lan-access.md; plain HTTP, so only on a network you trust.
+services:
+  fenhao:
+    build: .
+    image: fenhao:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4321:4321"
+    volumes:
+      - fenhao-data:/data
+    environment:
+      # Inside the container the server must listen on 0.0.0.0 to be reachable
+      # through the published port, and it only does that with a passcode. If
+      # neither LEDGER_PASSCODE nor /data/.passcode is set, the entrypoint
+      # generates one on first start and prints it to the log once (the server
+      # keeps only its hash; `npm run passcode` in the container sets another).
+      LEDGER_PASSCODE: ${LEDGER_PASSCODE:-}
+      # Host names (besides localhost / 127.0.0.1) you will open it by, e.g.
+      # "192.168.1.20,my-nas.local" or ".example.org" for a reverse proxy.
+      FENHAO_ALLOWED_HOSTS: ${FENHAO_ALLOWED_HOSTS:-}
+      # Unofficial quote sources are off by default; see THIRD_PARTY.md.
+      # e.g. "yahoo,ft" or "all".
+      FENHAO_UNOFFICIAL_QUOTES: ${FENHAO_UNOFFICIAL_QUOTES:-}
+      # DEMO=1 builds the synthetic demo ledger (offline) on first start instead
+      # of an empty one. Use a separate volume for it, or remove the volume
+      # before switching back: `docker compose down -v` deletes the ledger.
+      DEMO: ${DEMO:-0}
+      TZ: ${TZ:-Asia/Taipei}
+
+volumes:
+  fenhao-data:

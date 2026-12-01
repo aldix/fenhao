@@ -1,0 +1,55 @@
+{
+  "有部位換不了匯，下面的比例都不完整": "Some holdings cannot be converted, so every ratio below is incomplete",
+  "{n} 種幣別沒有匯率": {
+    "one": "{n} currency has no FX rate",
+    "other": "{n} currencies have no FX rate"
+  },
+  "netWorthFrom() 回報的 unconverted。缺匯率的部位不會被當成 0，但也進不了分母。": "The unconverted list netWorthFrom() reports. A holding with no rate is not counted as 0, but it cannot enter the denominator either.",
+  "原幣 {amount}，{n} 個帳戶": {
+    "one": "{amount} in its own currency, {n} account",
+    "other": "{amount} in its own currency, {n} accounts"
+  },
+  "幣別集中度": "Currency concentration",
+  "最大是 {name}，佔 {pct}": "largest is {name}, at {pct}",
+  "沒有部位": "no holdings",
+  "門檻 {pct}": "threshold {pct}",
+  "全部資產部位（含現金與持股，不扣負債）合計 {amount} {base}，按各部位自己的幣別分組。": "All asset positions (cash and holdings, liabilities not deducted), {amount} {base} in all, grouped by each position's own currency.",
+  "換算用的是今天的匯率。這條看的是「資產以什麼幣別計價」，不是匯率避險部位 —— 外幣計價的保單與結構型商品都算在它們自己的幣別。": "Converted at today's rates. This measures the currency assets are denominated in, not FX hedging: foreign-currency policies and structured notes count in their own currency.",
+  "幣別集中度（只算投資部位）": "Currency concentration (investments only)",
+  "扣掉不動產、退休金、現金與互助會之後的 {amount} {base}。": "The {amount} {base} left after real estate, pensions, cash and ROSCAs. ",
+  "上面那條含房子，房子是 {currency} 計價又動不了，會把{name}的比重撐起來。": "The line above includes the home, which is in {currency} and cannot be moved, so it props up the {name} share.",
+  "境外，不適用台灣存保": "offshore, not covered by Taiwan deposit insurance",
+  "認不出是哪家機構": "institution not recognised",
+  "每人每家 {amount} TWD": "{amount} TWD per depositor per institution",
+  "（沒有 TWD 匯率，無法比較）": " (no TWD rate, cannot compare)",
+  "（約 {amount} {base}）": " (about {amount} {base})",
+  "存款保險（台灣機構）": "Deposit insurance (Taiwan institutions)",
+  "{n} 家超過保額，合計超出 {amount} {base}": {
+    "one": "{n} institution over the limit, {amount} {base} over in all",
+    "other": "{n} institutions over the limit, {amount} {base} over in all"
+  },
+  "沒有 TWD 匯率，無法跟保額比較": "No TWD rate, so the limit cannot be compared",
+  "每家都在保額內": "every institution is within the limit",
+  "存款保險是「每一存款人在同一家要保機構」計算，本金加利息、台幣加外幣一起算，不同機構分開計算。所以這裡按機構分組，不是按帳戶 —— 同一家銀行的數位品牌與本行共用一個額度。": "Deposit insurance is per depositor per insured institution: principal plus interest, TWD and foreign currency together, each institution separately. So this groups by institution, not by account: a bank's digital brand shares one limit with the bank itself.",
+  "超出 {amount}": "{amount} over",
+  "算的是今天的餘額。已經排定但還沒發生的轉出不會扣掉 —— 一筆下週要付掉的錢，今天確實還在那家銀行裡。": "Uses today's balances. Scheduled transfers out that have not happened are not deducted: money to be paid next week really is in that bank today.",
+  "　{names} 沒有列進任何一家的合計 —— 帳戶名稱看不出機構，猜一個會給出假的餘裕。在 LEDGER_HOME 的 seed/xray.json 的 institutions 指定每個帳戶屬於哪家機構（境外帳戶列在 outsideDomestic），它就會算進那家的合計；格式見 examples/seed/xray.example.json。": " {names} are in no institution's total: the account name does not say which institution, and a guess would give a false margin. Name each account's institution under institutions in seed/xray.json in LEDGER_HOME (offshore accounts under outsideDomestic) and it is counted there; the format is in examples/seed/xray.example.json.",
+  "交易成本比率": "Trading cost ratio",
+  "手續費與交易稅合計 {amount} {base}，佔投入 {pct}": "commissions and transaction tax {amount} {base}, {pct} of invested",
+  "trades.commission 共 {n} 筆（買進是手續費，賣出含交易稅），按各自帳戶的幣別換算。分母是匯進投資帳戶的現金累計 {amount} {base} —— 帳戶內的買賣是換手不是新投入，不算。": {
+    "one": "{n} trades.commission row (a buy's is the commission, a sale's includes transaction tax), converted from each account's currency. The denominator is the {amount} {base} of cash paid into investment accounts: trades inside an account are switches, not new money, and do not count.",
+    "other": "{n} trades.commission rows (a buy's is the commission, a sale's includes transaction tax), converted from each account's currency. The denominator is the {amount} {base} of cash paid into investment accounts: trades inside an account are switches, not new money, and do not count."
+  },
+  "原幣": "Original currency",
+  "{n} 筆缺匯率，沒算進去。": {
+    "one": "{n} row has no FX rate and is left out.",
+    "other": "{n} rows have no FX rate and are left out."
+  },
+  "資產類別分布": "Asset class mix",
+  "{n} 類": {
+    "one": "{n} class",
+    "other": "{n} classes"
+  },
+  "不設門檻": "no threshold",
+  "照 allocation 的分類，含負債類別。這裡只陳述分布 —— 什麼比例算合適要看你的用途，不是一條通用的線。": "The allocation classes, liabilities included. This only states the mix: what share is right depends on what the money is for, not on a universal line."
+}

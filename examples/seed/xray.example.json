@@ -1,0 +1,8 @@
+{
+  "_comment": "Deposit-insurance grouping for the X-ray page. institutions maps each cash account name to the insured institution (accounts sharing one bank share one limit). outsideDomestic lists accounts held abroad, to which the domestic scheme does not apply. Unlisted cash accounts are reported as unplaced, not guessed.",
+  "institutions": {
+    "Example Bank USD": "Example Bank",
+    "Example Bank Savings": "Example Bank"
+  },
+  "outsideDomestic": ["Overseas Example Bank USD"]
+}

@@ -1,0 +1,6 @@
+{
+  "這筆週期收支沒有偵測到金額變動": "No change in amount was detected for this recurring bill",
+  "（{month} 起改為 {amount}": " (changed to {amount} from {month}",
+  "，每單位 {before} → {after}": ", per unit {before} → {after}",
+  "）": ")"
+}

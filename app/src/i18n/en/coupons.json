@@ -1,0 +1,22 @@
+{
+  "配息日格式須為 YYYY-MM-DD": "The coupon date must be YYYY-MM-DD",
+  "請寫一句原因 —— 半年後要看得出這一期為什麼沒有": "Write a reason — in six months it should still be clear why this coupon is missing",
+  "找不到這個債券帳戶": "Bond account not found",
+  "日期格式須為 YYYY-MM-DD": "The date must be YYYY-MM-DD",
+  "票息金額必須是數字": "The coupon must be a number",
+  "稅費必須是數字": "Tax and fees must be a number",
+  "請選擇撥入的銀行帳戶": "Choose the bank account it is paid into",
+  "票息金額不可為 0": "The coupon cannot be 0",
+  "稅費不可以大於票息": "Tax and fees cannot exceed the coupon",
+  "找不到債券帳戶": "Bond account not found",
+  "找不到撥入帳戶": "Destination account not found",
+  "票息是 {a}，撥入帳戶是 {b} —— 請選同幣別的帳戶": "The coupon is in {a} but the account is in {b} — choose an account in the same currency",
+  "這一期（{date}）看起來已經記過了，見交易 #{id}": "This coupon ({date}) seems to be recorded already: see entry #{id}",
+  "{date} 票息": "{date} coupon",
+  "{note} 稅費": "{note} tax and fees",
+  "{note} 入帳": "{note} received",
+  "區間計息：已知 {known} 天中 {accruing} 天計息，全期 {days} 天，金額是估計 —— 請照銀行入帳金額改": "Range accrual: {accruing} of {known} known days accrued, {days} days in the period. The amount is an estimate: enter what the bank paid",
+  "{date} 配息": "{date} coupon",
+  "{date} 前後有 {periods} 這幾期，請指定這筆是哪一期": "{periods} are all due around {date}: name the period this pays",
+  "{date} 前後 {days} 天內沒有排定的配息日，請指定這筆是哪一期": "No scheduled coupon date within {days} days of {date}: name the period this pays"
+}

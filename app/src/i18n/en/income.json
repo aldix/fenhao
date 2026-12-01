@@ -1,0 +1,25 @@
+{
+  "契約付息日 {due}，這檔歷史上晚 {days} 天": "Contractual pay date {due}; this one has historically arrived {days} days late",
+  "（{n} 次觀測，取中位 {median}）": {
+    "one": " ({n} observation, median {median})",
+    "other": " ({n} observations, median {median})"
+  },
+  "契約付息日 {due}，這檔還沒有入帳紀錄，先以次一營業日估": "Contractual pay date {due}; no receipts yet, so the next business day is assumed",
+  "步階票息，利率依說明書排程；發行機構可能在贖回日按面額提前買回": "Step-up coupon, rates per the prospectus schedule; the issuer may call it at par on a call date",
+  "步階票息，後續各階段利率未知，按現行利率推估": "Step-up coupon; later step rates unknown, projected at the current rate",
+  "區間累息：本期已確定 {days} 天中 {accruing} 天計息，按此比例推估。可能落在 {min}–{max} {currency}": "Range accrual: {accruing} of the {days} days fixed so far this period accrue; projected at that ratio. Could land between {min} and {max} {currency}",
+  "固定配息，但可能提前出場而終止": "Fixed coupon, but may end early on a knock-out",
+  "。只列下一期，這檔到到期前還有 {n} 期 —— ": {
+    "one": ". Only the next payment is listed; {n} more remains before maturity: ",
+    "other": ". Only the next payment is listed; {n} more remain before maturity: "
+  },
+  "後面幾期要看利率走勢，現在沒有可推的依據": "the later ones depend on where rates go, and there is nothing to project them from yet",
+  "每個觀察日都可能提前出場（有的在首日就出場），全列出來會高估": "every observation date may knock it out (some end on the first), so listing them all would overstate",
+  "目前 {paid}/{total} 期，還要繳 {n} 期。領標金額為 {total} × {per}，未計標金": {
+    "one": "Paid {paid}/{total}, {n} payment to go. The pot is {total} × {per}, before bids",
+    "other": "Paid {paid}/{total}, {n} payments to go. The pot is {total} × {per}, before bids"
+  },
+  "複利計入保單，不出金 —— 是報酬但今年拿不到現金": "Compounds inside the policy, not paid out: a return, but not cash you get this year",
+  "依過去 12 個月的實際配息推估，非承諾": "Projected from the last 12 months of actual distributions; not a promise",
+  "。配息發到 {name}，不經過基金帳戶": ". Paid to {name}, not through the fund account"
+}

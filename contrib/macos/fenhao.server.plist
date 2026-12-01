@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd agent that keeps the Fenhao web server running. Template: replace the
+  __PLACEHOLDERS__ (see README.md in this folder) and copy it to
+  ~/Library/LaunchAgents/fenhao.server.plist.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>fenhao.server</string>
+
+  <!-- npm's shebang is #!/usr/bin/env node, and launchd's PATH does not include
+       /usr/local/bin (or /opt/homebrew/bin). Calling npm directly fails with
+       exit 127 "env: node: No such file", so call node by absolute path and
+       put its directory on PATH as well. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE_BIN__/node</string>
+    <string>__NODE_BIN__/npm</string>
+    <string>start</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__FENHAO_DIR__/app</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__NODE_BIN__:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>LEDGER_HOME</key>
+    <string>__LEDGER_HOME__</string>
+    <!-- Optional: unofficial quote sources to enable (yahoo,ft,public,bluegamma or all).
+         See THIRD_PARTY.md before enabling.
+    <key>FENHAO_UNOFFICIAL_QUOTES</key>
+    <string>yahoo</string>
+    -->
+  </dict>
+
+  <!-- Start at login, and restart if it exits. -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+
+  <!-- At least 10 s between restarts. Without it a configuration that fails on
+       startup (say, the port is taken) is retried every second and floods the log. -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/fenhao-server.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/fenhao-server.log</string>
+</dict>
+</plist>

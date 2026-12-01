@@ -1,0 +1,8 @@
+{
+  "_comment": "marks: dated policy account values (decimal strings), per insurance account name. adjustmentIds: transaction ids of ledger rows that only exist to force a balance to a valuation; they are left out of the curve and spending reports.",
+  "marks": [
+    { "account": "Policy_Example Life", "date": "2020-01-01", "value": "10000", "source": "Single premium" },
+    { "account": "Policy_Example Life", "date": "2026-01-01", "value": "11250.50", "source": "Insurer statement" }
+  ],
+  "adjustmentIds": []
+}
