@@ -53,7 +53,7 @@ const num = (v: unknown): D.Dec => {
   return /^-?\d+(\.\d+)?$/.test(s) ? D.parse(s) : D.ZERO;
 };
 
-interface Announced {
+export interface Announced {
   code: string;
   exDate: string;
   cash: D.Dec;
@@ -61,41 +61,87 @@ interface Announced {
   source: string;
 }
 
-/** Both boards' 除權除息預告表 -- what is coming but has not happened yet. */
-export async function fetchAnnounced(): Promise<Announced[]> {
-  const out: Announced[] = [];
-  const twse = (await (
-    await fetch('https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL', { headers: { accept: 'application/json' } })
-  ).json()) as Array<Record<string, string>>;
+/**
+ * What a forecast row says. Both tables also list the 除權 of a cash capital
+ * increase -- the right to subscribe to new shares, with a subscription ratio
+ * and price and no dividend at all -- and the calendar showed it as a dividend
+ * of zero, already ex and still owed.
+ *
+ * - `event`: its type includes 息 (whose amount may not be announced yet), or
+ *   it carries a cash or stock amount.
+ * - `rights`: a 權 type without 息, no cash or stock, and a positive
+ *   subscription ratio -- affirmative evidence of a capital increase.
+ * - `unclear`: anything else. Neither stored nor used to delete a stored row.
+ */
+function classify(kind: string | undefined, cash: D.Dec, stock: D.Dec, subscription: D.Dec): 'event' | 'rights' | 'unclear' {
+  const k = kind ?? '';
+  // i18n-ignore: TWSE/TPEx field values
+  if (k.includes('息') || cash > 0n || stock > 0n) return 'event';
+  // i18n-ignore: TWSE/TPEx field values
+  if (k.includes('權') && subscription > 0n) return 'rights';
+  return 'unclear';
+}
+
+/** A 除權除息預告表 row that pays nothing: the 除權 of a cash capital increase. */
+export interface RightsOnly {
+  code: string;
+  exDate: string;
+  source: string;
+}
+
+export interface AnnouncedTables {
+  /** Rows that distribute something, cash (possibly unannounced) or stock. */
+  events: Announced[];
+  /**
+   * Rows positively identified as subscription rights. Kept so a refresh can
+   * remove the zero forecast an older parser stored for exactly this board,
+   * security and ex-date; nothing else identifies such a row as rights.
+   */
+  rights: RightsOnly[];
+}
+
+/**
+ * Both boards' 除權除息預告表 rows, split into distributions and rights-only
+ * rows; a row that is neither (no type, no amount, no subscription) is left out.
+ */
+export function parseAnnounced(twse: Array<Record<string, string>>, tpex: Array<Record<string, string>>): AnnouncedTables {
+  const events: Announced[] = [];
+  const rights: RightsOnly[] = [];
+  const add = (code: string, exDate: string, kind: string | undefined, cash: D.Dec, stock: D.Dec, subscription: D.Dec, source: string) => {
+    const c = classify(kind, cash, stock, subscription);
+    if (c === 'event') events.push({ code, exDate, cash, stock, source });
+    else if (c === 'rights') rights.push({ code, exDate, source });
+  };
   for (const r of twse) {
     const exDate = fromRoc(r.Date ?? '');
     if (!exDate) continue;
-    out.push({
-      code: (r.Code ?? '').trim(),
-      exDate,
-      cash: num(r.CashDividend),
-      // The board tables quote the stock dividend as shares per share, while
-      // 股利分派 quotes it as 元/股 of a 10-dollar par. Normalise to 元/股.
-      stock: D.mul(num(r.StockDividendRatio), D.parse('10')),
-      source: 'twse-forecast',
-    });
+    // The board tables quote the stock dividend as shares per share, while
+    // 股利分派 quotes it as 元/股 of a 10-dollar par. Normalise to 元/股.
+    const stock = D.mul(num(r.StockDividendRatio), D.parse('10'));
+    add((r.Code ?? '').trim(), exDate, r.Exdividend, num(r.CashDividend), stock, num(r.SubscriptionRatio), 'twse-forecast');
   }
+  for (const r of tpex) {
+    const exDate = fromRoc(r.ExRrightsExDividendDate ?? '');
+    if (!exDate) continue;
+    const stock = D.mul(num(r.StockDividendRatio), D.parse('10'));
+    add(
+      (r.SecuritiesCompanyCode ?? '').trim(), exDate, r.ExRrightsExDividend,
+      num(r.CashDividend), stock, num(r.SubscriptionRatioToNewSharesIssued), 'tpex-forecast',
+    );
+  }
+  return { events, rights };
+}
+
+/** Both boards' 除權除息預告表 -- what is coming but has not happened yet. */
+export async function fetchAnnounced(): Promise<AnnouncedTables> {
+  const twse = (await (
+    await fetch('https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL', { headers: { accept: 'application/json' } })
+  ).json()) as Array<Record<string, string>>;
   await sleep(400);
   const tpex = (await (
     await fetch('https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost', { headers: { accept: 'application/json' } })
   ).json()) as Array<Record<string, string>>;
-  for (const r of tpex) {
-    const exDate = fromRoc(r.ExRrightsExDividendDate ?? '');
-    if (!exDate) continue;
-    out.push({
-      code: (r.SecuritiesCompanyCode ?? '').trim(),
-      exDate,
-      cash: num(r.CashDividend),
-      stock: D.mul(num(r.StockDividendRatio), D.parse('10')),
-      source: 'tpex-forecast',
-    });
-  }
-  return out;
+  return parseAnnounced(twse, tpex);
 }
 
 /** Ex-dates Yahoo has already recorded, for one symbol. */
@@ -142,7 +188,14 @@ function twHoldings(db: DB): Array<{ id: number; name: string; symbol: string; s
     .all() as Array<{ id: number; name: string; symbol: string; source: string }>;
 }
 
-export async function refreshDividends(db: DB, opts: { verbose?: boolean; from?: string } = {}): Promise<DividendRefresh> {
+/**
+ * `announced` is the parsed forecast tables, or null when they could not be
+ * fetched -- then the stored forecast rows are left as they are.
+ */
+export async function refreshDividends(
+  db: DB,
+  opts: { verbose?: boolean; from?: string; announced?: AnnouncedTables | null } = {},
+): Promise<DividendRefresh> {
   const from = Date.parse(opts.from ?? '2019-01-01') / 1000;
   const failed: DividendRefresh['failed'] = [];
   const put = db.prepare(
@@ -184,8 +237,21 @@ export async function refreshDividends(db: DB, opts: { verbose?: boolean; from?:
   let announced = 0;
   try {
     const bySymbol = new Map(held.map((s) => [s.symbol, s]));
+    // A zero forecast that an older parser stored for a capital-increase 除權
+    // goes only when the current table names it as rights, on the same board,
+    // security and ex-date. A zero row is otherwise indistinguishable from a 息
+    // whose amount is not announced yet, and a forecast table dropping a row
+    // says nothing about which one it was, so anything else stays.
+    const dropRights = db.prepare(
+      `DELETE FROM dividend_events WHERE security_id = ? AND ex_date = ? AND source = ?
+          AND CAST(cash_per_share AS REAL) = 0 AND CAST(stock_per_share AS REAL) = 0`,
+    );
     db.transaction(() => {
-      for (const a of announcedCache ?? []) {
+      for (const r of opts.announced?.rights ?? []) {
+        const s = bySymbol.get(r.code);
+        if (s) dropRights.run(s.id, r.exDate, r.source);
+      }
+      for (const a of opts.announced?.events ?? []) {
         const s = bySymbol.get(a.code);
         if (!s) continue;
         put.run(s.id, a.exDate, D.toString(a.cash, 6), D.toString(a.stock, 6), a.source);
@@ -198,22 +264,18 @@ export async function refreshDividends(db: DB, opts: { verbose?: boolean; from?:
   return { yahoo, yahooDisabled: yahooOn ? 0 : held.length, announced, failed };
 }
 
-let announcedCache: Announced[] | null = null;
-
 /** Fetch the two forecast tables once, then run the full refresh. */
 export async function refreshDividendsAll(db: DB, opts: { verbose?: boolean } = {}): Promise<DividendRefresh> {
+  let announced: AnnouncedTables | null = null;
   try {
-    announcedCache = await fetchAnnounced();
+    announced = await fetchAnnounced();
     // i18n-ignore (terminal output)
-    if (opts.verbose) console.log(`  ✓ 除權除息預告表 ${announcedCache.length} 筆`);
+    if (opts.verbose) console.log(`  ✓ 除權除息預告表 ${announced.events.length} 筆`);
   } catch (e) {
-    announcedCache = [];
     // i18n-ignore (terminal output)
     if (opts.verbose) console.log(`  ✗ 除權除息預告表 ${e instanceof Error ? e.message : e}`);
   }
-  const r = await refreshDividends(db, opts);
-  announcedCache = null;
-  return r;
+  return refreshDividends(db, { ...opts, announced });
 }
 
 const dayGap = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400_000);

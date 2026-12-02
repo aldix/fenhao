@@ -3374,6 +3374,7 @@ async function main(): Promise<void> {
     await pwaAndQuick(base);
     await allocationHistory(home, base);
     await structuredCoupons(home);
+    await dividendAnnouncements(home);
     const seeded = await configSeed(home);
     await configForms(base, seeded);
     await structuredAndPriceForms(base, seeded);
@@ -3679,6 +3680,137 @@ async function allocationHistory(home: string, base: string): Promise<void> {
     ok(`${d.cols} chart months carry the allocation, today's matches the card, shares re-based with ${big} excluded; ` +
       'ring from the shares (1.49/0.51 as 74.5/25.5, 0.40 shown as 0 at 0.4%), and a past to show when today has none; ' +
       'a held month opens /class as of its month-end with the same totals (a late first quote estimated, fund units in a brokerage account a fund, on both sides), and a 2000 rate lookup is instant');
+}
+
+/**
+ * 除權除息預告表 rows that pay nothing -- the 除權 of a cash capital increase --
+ * stay off 台股配息行事曆; a 息 whose amount is not announced yet stays on, also
+ * after a later table no longer lists it. Synthetic codes and amounts, no network.
+ */
+async function dividendAnnouncements(home: string): Promise<void> {
+  console.log('\n▸ dividend announcements');
+  const { open } = await import('../src/db.js');
+  const { initDatabase } = await import('../src/init.js');
+  const { saveAccount } = await import('../src/accounts.js');
+  const { addEntry } = await import('../src/entry.js');
+  const { parseAnnounced, refreshDividends, dividendCalendar } = await import('../src/dividends.js');
+  const D = await import('../src/decimal.js');
+  const before = failures;
+
+  const twse: Array<Record<string, string>> = [
+    { Date: '1200304', Code: '1111', Exdividend: '權', StockDividendRatio: '', SubscriptionRatio: '0.10000000', SubscriptionPricePerShare: '20.0000', CashDividend: '0' },
+    { Date: '1200305', Code: '2222', Exdividend: '息', StockDividendRatio: '', SubscriptionRatio: '', CashDividend: '' },
+    { Date: '1200306', Code: '3333', Exdividend: '權息', StockDividendRatio: '0.05000000', SubscriptionRatio: '', CashDividend: '1.5' },
+    // Held 上市 rows for the second refresh: confirmed rights, a 權 with no
+    // subscription ratio, a cash amount with no type, and a bare code and date.
+    { Date: '1200304', Code: '8101', Exdividend: '權', StockDividendRatio: '', SubscriptionRatio: '0.08000000', SubscriptionPricePerShare: '30.0000', CashDividend: '0' },
+    { Date: '1200313', Code: '8102', Exdividend: '權', StockDividendRatio: '', SubscriptionRatio: '', CashDividend: '0' },
+    { Date: '1200312', Code: '8103', CashDividend: '1.5' },
+    { Date: '1200314', Code: '8104' },
+  ];
+  const tpex: Array<Record<string, string>> = [
+    { ExRrightsExDividendDate: '1200304', SecuritiesCompanyCode: '4444', ExRrightsExDividend: '除權', StockDividendRatio: '0.00000000', SubscriptionRatioToNewSharesIssued: '0.16000000', SubscriptionPricePerShare: '10.00', CashDividend: '0.00000000' },
+    { ExRrightsExDividendDate: '1200305', SecuritiesCompanyCode: '5555', ExRrightsExDividend: '除權', StockDividendRatio: '0.02000000', SubscriptionRatioToNewSharesIssued: '0.00000000', SubscriptionPricePerShare: '0.00', CashDividend: '0.00000000' },
+    { ExRrightsExDividendDate: '1200410', SecuritiesCompanyCode: '6666', ExRrightsExDividend: '除息', StockDividendRatio: '0.00000000', SubscriptionRatioToNewSharesIssued: '0.00000000', SubscriptionPricePerShare: '0.00', CashDividend: '尚未公告' },
+    // 7777's pending 息 again, as a bare code and date; 7778 with a cash amount and no type.
+    { ExRrightsExDividendDate: '1200310', SecuritiesCompanyCode: '7777' },
+    { ExRrightsExDividendDate: '1200311', SecuritiesCompanyCode: '7778', CashDividend: '0.80000000' },
+  ];
+  const later = parseAnnounced(twse, tpex);
+  const fmt = (xs: Array<{ code: string; exDate: string; source: string; cash?: bigint; stock?: bigint }>) =>
+    xs.map((a) => [a.code, a.exDate, ...(a.cash === undefined ? [] : [D.toString(a.cash, 2), D.toString(a.stock!, 2)]), a.source].join(' ')).join('; ');
+  const want =
+    '2222 2031-03-05 0.00 0.00 twse-forecast; 3333 2031-03-06 1.50 0.50 twse-forecast; ' +
+    '8103 2031-03-12 1.50 0.00 twse-forecast; ' +
+    '5555 2031-03-05 0.00 0.20 tpex-forecast; 6666 2031-04-10 0.00 0.00 tpex-forecast; 7778 2031-03-11 0.80 0.00 tpex-forecast';
+  if (fmt(later.events) !== want) fail(`parseAnnounced events: ${fmt(later.events)}`);
+  if (fmt(later.rights) !== '1111 2031-03-04 twse-forecast; 8101 2031-03-04 twse-forecast; 4444 2031-03-04 tpex-forecast')
+    fail(`parseAnnounced rights: ${fmt(later.rights)}`);
+  // An earlier table: 7777 goes ex on 03-10 with its cash amount not announced
+  // yet. The later table above no longer lists it.
+  const earlier = parseAnnounced([], [
+    { ExRrightsExDividendDate: '1200310', SecuritiesCompanyCode: '7777', ExRrightsExDividend: '除息', StockDividendRatio: '0.00000000', SubscriptionRatioToNewSharesIssued: '0.00000000', SubscriptionPricePerShare: '0.00', CashDividend: '尚未公告' },
+  ]);
+
+  // Three held 上櫃 stocks. 4444: capital-increase rights stored as a zero
+  // forecast by the old parser, an older zero forecast nothing identifies, and
+  // a past Yahoo dividend. 6666: an upcoming 息 without an amount. 7777: a
+  // pending 息 without an amount that a later table drops.
+  const db = open(join(home, 'dividend-announcements.sqlite'));
+  const saved = process.env.FENHAO_UNOFFICIAL_QUOTES;
+  try {
+    initDatabase(db, { base: 'TWD' });
+    const account = (name: string, assetClass: string) => {
+      const r = saveAccount(db, { name, currency: 'TWD', assetClass, initialBalance: '0', ...(assetClass === 'cash' ? { deposit: true } : {}) });
+      if (!r.ok || !r.id) throw new Error(r.error);
+      return r.id;
+    };
+    const bank = account('Example bank', 'cash');
+    const hold = (code: string, board = 'tpex') => {
+      const acct = account(`Example holding ${code}`, 'equity');
+      const sid = Number(
+        db.prepare("INSERT INTO securities (name, asset_class, currency, quote_symbol, quote_source, auto_quote) VALUES (?, 'equity', 'TWD', ?, ?, 0)")
+          .run(`Example ${code}`, code, board).lastInsertRowid,
+      );
+      const r = addEntry(db, { date: '2030-06-01', type: 'transfer', accountId: acct, toAccountId: bank, amount: '1' });
+      if (!r.ok || !r.id) throw new Error(r.error);
+      db.prepare("INSERT INTO trades (transaction_id, security_id, type, quantity) VALUES (?, ?, 'buy', '1000')").run(r.id, sid);
+      return sid;
+    };
+    const rights = hold('4444');
+    hold('6666');
+    hold('7777');
+    const put = db.prepare('INSERT INTO dividend_events (security_id, ex_date, cash_per_share, stock_per_share, source) VALUES (?, ?, ?, ?, ?)');
+    put.run(rights, '2031-03-04', '0.000000', '0.000000', 'tpex-forecast');
+    // Zero forecasts stored earlier for the rows the second table names: a
+    // legacy rights row (8101) and pending 息 without an amount (the rest).
+    put.run(hold('8101', 'twse'), '2031-03-04', '0.000000', '0.000000', 'twse-forecast');
+    put.run(hold('8102', 'twse'), '2031-03-13', '0.000000', '0.000000', 'twse-forecast');
+    put.run(hold('8103', 'twse'), '2031-03-12', '0.000000', '0.000000', 'twse-forecast');
+    put.run(hold('8104', 'twse'), '2031-03-14', '0.000000', '0.000000', 'twse-forecast');
+    put.run(hold('7778'), '2031-03-11', '0.000000', '0.000000', 'tpex-forecast');
+    const stored = () =>
+      (db.prepare(
+        `SELECT s.quote_symbol AS code, e.ex_date, e.cash_per_share AS cash, e.source FROM dividend_events e
+           JOIN securities s ON s.id = e.security_id WHERE s.quote_symbol IN ('7777', '7778', '8101', '8102', '8103', '8104')
+          ORDER BY s.quote_symbol, e.ex_date`,
+      ).all() as Array<{ code: string; ex_date: string; cash: string; source: string }>)
+        .map((e) => `${e.code} ${e.ex_date} ${D.toString(D.parse(String(e.cash)), 2)} ${e.source}`).join('; ');
+    put.run(rights, '2030-09-01', '0.000000', '0.000000', 'tpex-forecast');
+    put.run(rights, '2030-08-01', '1.000000', '0', 'yahoo');
+    const calendar = () => dividendCalendar(db, { today: '2031-03-20' }).map((r) => `${r.symbol} ${r.exDate} ${r.status}`).join('; ');
+
+    process.env.FENHAO_UNOFFICIAL_QUOTES = 'none';
+    let r = await refreshDividends(db, { announced: earlier });
+    if (r.announced !== 1) fail(`first refresh stored ${r.announced} announcements, expected 1 (7777)`);
+    const first = calendar();
+    if (!first.includes('4444 2031-03-04') || !first.includes('4444 2030-09-01') || !first.includes('7777 2031-03-10 in_flight'))
+      fail(`calendar after the first table: ${first}`);
+    // A failed fetch and a successful empty table both leave stored rows alone.
+    await refreshDividends(db, { announced: null });
+    await refreshDividends(db, { announced: { events: [], rights: [] } });
+    if (calendar() !== first) fail(`a failed or empty forecast table changed stored rows: ${calendar()}`);
+    r = await refreshDividends(db, { announced: later });
+    if (r.announced !== 3) fail(`second refresh stored ${r.announced} announcements for held stocks, expected 3 (6666, 7778, 8103)`);
+    // Confirmed rights on either board go; a 權 without a subscription ratio
+    // and a bare code and date change nothing; a cash amount without a type is
+    // a dividend and updates the row.
+    const want2 =
+      '7777 2031-03-10 0.00 tpex-forecast; 7778 2031-03-11 0.80 tpex-forecast; 8102 2031-03-13 0.00 twse-forecast; ' +
+      '8103 2031-03-12 1.50 twse-forecast; 8104 2031-03-14 0.00 twse-forecast';
+    if (stored() !== want2) fail(`stored forecasts after the second table: ${stored()}`);
+    const second = calendar();
+    if (second.includes('4444 2031-03-04')) fail(`capital-increase rights named by the table stayed on the calendar: ${second}`);
+    if (!second.includes('7777 2031-03-10 in_flight')) fail(`a pending 息 the later table omits was removed: ${second}`);
+    if (!second.includes('4444 2030-09-01')) fail(`an unidentified zero forecast was removed: ${second}`);
+    if (!second.includes('4444 2030-08-01') || !second.includes('6666 2031-04-10 upcoming')) fail(`calendar after the second table: ${second}`);
+  } finally {
+    if (saved === undefined) delete process.env.FENHAO_UNOFFICIAL_QUOTES;
+    else process.env.FENHAO_UNOFFICIAL_QUOTES = saved;
+    db.close();
+  }
+  if (failures === before)
+    ok('dividend announcements: only rows with a 權 type and a subscription ratio count as rights, and only the zero forecast they name is removed (both boards); a cash amount without a type is a dividend; ambiguous rows, a pending 息 a later table omits, an unidentified zero forecast and a stock dividend leave stored rows alone; failed and empty fetches change nothing');
 }
 
 /**

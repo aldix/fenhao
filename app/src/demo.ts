@@ -477,6 +477,7 @@ function writeDemo(db: DB, opts: DemoOptions): DemoSummary {
 
   let lastYearPay = 0n;
   let thisYearPay = 0n;
+  const cash: Array<{ d: string; amt: number }> = [];
   for (let y = Y0; y <= Number(today.slice(0, 4)); y++) {
     for (let m = 1; m <= 12; m++) {
       const ev: Array<{ date: string; order: number; run: () => void }> = [];
@@ -526,7 +527,13 @@ function writeDemo(db: DB, opts: DemoOptions): DemoSummary {
       });
       for (let i = 0; i < 8; i++) {
         const d = ymd(y, m, int(1, 28));
-        const amt = int(60, 180) * 5;
+        let amt = int(60, 180) * 5;
+        // Two identical "現金" amounts within three days are what 可能重複記帳
+        // looks for, and with eight a month the end date sometimes lands on such
+        // a pair. Nudge the amount instead of drawing again, so the PRNG
+        // sequence -- and everything after it -- is unchanged.
+        while (cash.some((c) => c.amt === amt && Math.abs(Date.parse(c.d) - Date.parse(d)) <= 3 * 86400_000)) amt += 5;
+        cash.push({ d, amt });
         on(d, 3, () => entry({ date: d, type: 'expense', accountId: wallet, amount: String(amt), categoryId: cat(pick(['飲食:餐廳', '飲食:飲料', '飲食:食材'])), comment: L('現金', 'Cash') }));
       }
       if (rnd() < 0.15) {
