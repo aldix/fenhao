@@ -55,8 +55,9 @@ network has to be a decision, and one that comes with a lock. See [`SECURITY.md`
 
 ## Away from home: a private overlay network, not the internet
 
-A tool such as Tailscale (`tailscale serve`) solves all three: it proxies the local server
-over HTTPS to devices signed in to your own private network, with no open router ports.
+With Tailscale Serve, an iPhone or Android browser can reach Fenhao over HTTPS through
+your private network without opening a router port. Set a Fenhao passcode first. Keep the
+host computer awake, connected and running Fenhao while entering transactions remotely.
 Keep the server bound to `127.0.0.1` and let the proxy connect to it locally. This is why
 the passcode, once set, is required **even from localhost**: behind a local proxy every
 request arrives from localhost, so a localhost exception would hand the ledger to anyone
