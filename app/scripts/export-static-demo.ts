@@ -108,7 +108,7 @@ async function main(): Promise<void> {
     if (/@import|url\s*\(/i.test(css)) throw new Error('Review stylesheet resource references before export');
     for (const exportPrefix of check ? ['/', '/fenhao-demo/'] : [prefix]) {
       const output = join(root, exportPrefix.slice(1)); mkdirSync(join(output, 'assets'), { recursive: true });
-      writeFileSync(join(output, 'assets/app.css'), css + '\n/* Static export only: retain navigation layout without active links. */\na[aria-disabled]{opacity:.45;cursor:default}\n.demo-nav{display:flex;flex-wrap:wrap;gap:8px 12px}\n.demo-nav a{text-decoration:underline}\n');
+      writeFileSync(join(output, 'assets/app.css'), css + '\n/* Static export only: retain navigation layout without active links. */\na[aria-disabled]{opacity:.45;cursor:default}\n.demo-nav{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:6px}\n.demo-nav a{text-decoration:underline}\n.demo-nav span{color:var(--muted)}\n.note .sub{margin:8px 0 0}\n');
       const manifest = join(raw, 'manifest.json'); writeFileSync(manifest, JSON.stringify({ output, prefix: exportPrefix, pages, exportedAt: new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC' }));
       const converted = spawnSync('python3', ['-I', '-E', 'scripts/static-demo-html.py', manifest], { cwd: APP, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8' } });
       if (converted.status !== 0) throw new Error(converted.stderr || converted.stdout);
@@ -127,6 +127,15 @@ async function main(): Promise<void> {
         const a = staticServer.address(); if (!a || typeof a === 'string') throw new Error('No static port');
         for (const url of files.keys()) {
           if ((await localFetch(`http://127.0.0.1:${a.port}${url}`)).status !== 200) throw new Error(`Broken static URL: ${url}`);
+        }
+        // A reader landing on the overview reaches the curve, the allocation and the
+        // monthly income and spending in one click, through the banner alone.
+        const overview = await (await localFetch(`http://127.0.0.1:${a.port}${exportPrefix}index.html`)).text();
+        for (const [label, title] of [['淨值曲線', '淨值曲線'], ['資產配置', '資產配置'], ['收支分析', '收支分析']] as const) {
+          const href = new RegExp(`<div class="demo-nav">.*?<a href="([^"]+)">${label}</a>`).exec(overview)?.[1];
+          if (!href || !files.has(href)) throw new Error(`Overview banner has no link to ${label}`);
+          const page = await (await localFetch(`http://127.0.0.1:${a.port}${href}`)).text();
+          if (!page.includes(`<title>${title} · 分毫</title>`)) throw new Error(`${href} is not the ${title} page`);
         }
         // A reader landing on the stable entry walks the story through the banner
         // links alone, and the difference they see goes 99 → 0 → 99.

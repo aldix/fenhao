@@ -2,7 +2,87 @@
 
 **The auditable wealth ledger. Every asset, every year, correct to the cent.**
 
-[繁體中文說明](README.md)
+**Deposits, stocks, funds, property and the mortgage in one ledger: see what you own, what you
+owe, and how much of each month's income is spent and how much is left.** The ledger stays on
+your own computer.
+
+**[Explore a fictional household's overview, no install needed](https://aldix.github.io/fenhao-demo/index.html)**
+(read-only snapshots; the demo's UI is in Traditional Chinese) · [繁體中文說明](README.md)
+
+[![Dashboard: net worth, net-worth trend and allocation. Click for the read-only demo.](docs/screenshots/en/dashboard.png)](https://aldix.github.io/fenhao-demo/index.html)
+
+> All screenshots and demo pages show the built-in synthetic demo ledger (`npm run demo`): an
+> invented household, invented companies, random-walk prices.
+
+The demo banner's first row (家庭資產與收支) switches between the **overview** (總覽: net worth,
+assets, liabilities, the last month and year), the **net-worth curve** (淨值曲線: every month end,
+valued at that day's prices and FX), **allocation** (資產配置: asset classes, currency exposure,
+single-name concentration) and **income and spending** (收支分析: monthly income, spending
+including mortgage interest, what is left; principal repaid on its own line, not as spending).
+
+**Where valuations come from.** Quotes and FX are fetched only when you press 更新報價 / Refresh
+(or run `npm run refresh`), and only for securities with a quote symbol: TWSE, TPEx and FRED
+are on by default; unofficial sources such as Yahoo Finance and FT fund pages are opt-in.
+Nothing updates on a timer. Freshness and coverage vary by source; a holding that could not be
+priced is shown as stale or unpriced, never as zero. Property, policy values and pension
+balances are valued from figures you enter, with their source. See [Data sources](#data-sources).
+
+## Let your own AI read the ledger (MCP)
+
+Fenhao includes an [MCP](docs/agents.md) server, so an MCP-capable AI client (Claude Desktop,
+Claude Code, Cursor and others) can answer questions from your real figures. Access is
+read-only by default; letting an agent propose entries is a separate switch, every proposal is
+previewed through the entry form's own validation before it is written, and every written batch
+can be undone. Support varies by client, plan and connection type.
+
+On the synthetic demo ledger (`DEMO_TODAY=2026-11-06 npm run demo`, queried read-only), the
+question "How has our net worth changed, and where did last year's income go?" leads the agent
+to call `net_worth` and `spending_by_category`, which return:
+
+| Tool result | TWD |
+|---|---|
+| Net worth 2016-12-31 → 2021-12-31 → 2026-10-31 | 6,710,015 → 15,229,747 → 34,000,465 |
+| 2025-11-01 to 2026-10-31: income / spending / left | 2,579,019 / 787,728 / 1,791,291 |
+| Largest spending categories | food 265,971 (34%), mortgage interest 185,687 (24%) |
+
+The agent's own reading: about 215,000 a month in and about 66,000 out, so income exceeded
+spending by about 149,000 TWD a month, before mortgage principal repayments and net investment
+transfers (not the same as money added to the bank or free to spend); food and mortgage
+interest are the two largest costs. The table is Fenhao's arithmetic; the reading is the
+agent's. Fenhao does not generate or guarantee investment advice.
+
+The ledger stays on your machine, but **with a cloud AI the figures a query returns are sent to
+that AI service**. Fenhao itself calls no model. Setup and the tool list: [docs/agents.md](docs/agents.md).
+
+**Recording on the go.** The quick-entry page works in a phone browser. Away from home it needs a
+passcode, a private Tailscale connection and the home computer running Fenhao. See
+[docs/lan-access.md](docs/lan-access.md#away-from-home-a-private-overlay-network-not-the-internet).
+
+## Card statements: the entry you forgot shows up by itself
+
+Drop a card statement PDF in at the end of the month and Fenhao compares it with the ledger on
+your machine (CTBC, Taishin, DBS, SinoPac, Cathay United and Taipei Fubon). **[See it find a
+missing TWD 99 purchase](https://aldix.github.io/fenhao-demo/statement-demo.html)**: the
+difference goes 99 → 0 after the missing entry is added, and back to 99 after the batch is undone.
+
+[![Eight-second reconciliation demo: the missing TWD 99 is found and the difference goes to zero. Click for the read-only demo.](docs/screenshots/statement-preview.gif)](https://aldix.github.io/fenhao-demo/statement-demo.html)
+
+Undo removes the entries that batch added; if the statement updated an autopay schedule, the
+updated amount stays. To run it yourself with synthetic data: `cd app && npm ci && npm run
+demo:statement`, then follow [docs/statement-demo.md](docs/statement-demo.md).
+
+**Bank accounts.** The check above reads only these six issuers' credit card PDFs. Bank
+transactions exported as CSV can be imported on the CSV import page by mapping their columns
+(duplicates flagged, whole batch undoable), but a CSV import does not check statement totals or
+the closing balance the way a card statement does, and deposit-account PDF statements have no
+parser. Layout limits per issuer: [Supported issuers](docs/card-statements.md#supported-issuers).
+
+To ask for another institution or format, open a text-only issue naming the institution, the
+file format and its column layout, with invented merchants and amounts; please never attach
+statements or files, original or redacted. New card parsers are welcome with a synthetic
+fixture: see [Adding an issuer](docs/card-statements.md#adding-an-issuer).
+
+## Background
 
 Fenhao (分毫, pronounced /fən-haʊ/; *fēnháo* is Mandarin for "the tiniest fraction", as in
 分毫不差, "not off by a cent") is a self-hosted, local-first ledger for a household's whole
@@ -13,11 +93,6 @@ It was built to move about twenty years of personal finances off an ageing Windo
 app that only ran on a Mac through an emulation layer with an end date. Getting every
 historical balance to match exactly turned out to be the hard part, and it shaped the whole
 design: the ledger can prove that it is still right.
-
-![Dashboard: net worth, actions waiting, net-worth trend and allocation](docs/screenshots/en/dashboard.png)
-
-> All screenshots show the built-in synthetic demo ledger (`npm run demo`): an invented
-> household, invented companies, random-walk prices.
 
 ## What it is, and what it isn't
 

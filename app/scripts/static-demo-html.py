@@ -25,8 +25,12 @@ SNAPSHOTS = {
     '/story/after': '第 2 張（共 3 張）：補記那筆 99 元，全部對上，差額 0',
     '/story/undone': '第 3 張（共 3 張）：撤銷剛補記的那筆，差額回到 99',
 }
-# Every other page points the reader at the story.
-OTHER_PAGE = '對帳流程從上面的「1. 漏記一筆」開始。'
+# Every other page introduces the household the overview shows.
+OTHER_PAGE = '一個虛構的台北家庭十年的帳：存款、投資、房子和房貸都在這一本。看淨值怎麼變、錢放在哪裡、每月收入花掉多少又剩下多少。'
+# The banner's two rows: the household's wealth and cash flow first, then the
+# statement walkthrough. Labels are the pages' own titles.
+WEALTH_LINKS = [('/', '總覽'), ('/curve', '淨值曲線'), ('/allocation', '資產配置'), ('/spending', '收支分析')]
+STORY_LINKS = [('/story/before', '1. 漏記一筆'), ('/story/after', '2. 補記後對上'), ('/story/undone', '3. 撤銷')]
 LABEL = '虛構示範帳本・唯讀'
 CSP = "default-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src data:; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
 
@@ -121,8 +125,11 @@ def transform(source, mapping, prefix, current, exported_at, anchors=None):
         if tag == 'head':
             body = '<meta http-equiv="Content-Security-Policy" content="' + html.escape(CSP, quote=True) + '">' + body
         if tag == 'main':
-            links = ' · '.join('<a href="' + prefix + mapping[p] + '">' + label + '</a>' for p, label in [('/', '總覽'), ('/story/before', '1. 漏記一筆'), ('/story/after', '2. 補記後對上'), ('/story/undone', '3. 撤銷')])
-            body = '<aside class="note" aria-label="虛構示範"><strong>' + LABEL + '</strong><p>匯出時間：' + html.escape(exported_at) + '；帳本資料日期：2026-11-06。這些是存下來的頁面，表單和沒有存下來的連結都不能用。</p><div class="demo-nav">' + links + '</div><p>' + html.escape(SNAPSHOTS.get(current, OTHER_PAGE)) + '</p></aside>' + body
+            def row(title, pairs):
+                return '<div class="demo-nav"><span>' + title + '</span>' + ' · '.join('<a href="' + prefix + mapping[p] + '">' + label + '</a>' for p, label in pairs) + '</div>'
+            body = ('<aside class="note" aria-label="虛構示範"><strong>' + LABEL + '</strong><p>' + html.escape(SNAPSHOTS.get(current, OTHER_PAGE)) + '</p>'
+                    + row('家庭資產與收支：', WEALTH_LINKS) + row('信用卡對帳示範：', STORY_LINKS)
+                    + '<p class="sub">匯出時間：' + html.escape(exported_at) + '；帳本資料日期：2026-11-06。這些是存下來的頁面，表單和沒有存下來的連結都不能用。</p></aside>' + body)
         if not tag:
             return body
         attributes = ''.join(' ' + k + ('="' + html.escape(v, quote=True) + '"' if v is not None else '') for k, v in attrs.items())
@@ -188,7 +195,7 @@ def self_test():
     import tempfile
     with tempfile.TemporaryDirectory(prefix='fenhao-html-check-') as home:
         output = Path(home)
-        mapping = {p: 'index.html' for p in ['/', '/story/before', '/story/after', '/story/undone']}
+        mapping = {p: 'index.html' for p, _ in WEALTH_LINKS + STORY_LINKS}
         source = '<html><head></head><body><main id="target"><a href="#target">valid</a><svg viewBox="0 0 10 10"><circle stroke-dashoffset="4" stroke-linejoin="round" r="2"/></svg><input type="checkbox" checked><input type="checkbox"><p>✓ unrelated text</p><form data-static-omit><p>omitted control</p></form></main></body></html>'
         converted = transform(source, mapping, '/', '/', '2026-11-14')
         check_preservation(source, converted)
@@ -231,6 +238,14 @@ if __name__ == '__main__':
     require('帳單有、帳本沒有：1 筆' in undone and '-1,730' in undone, 'Wrong undo snapshot')
     for url, label in SNAPSHOTS.items():
         require(html.escape(label, quote=False) in (output / mapping[url]).read_text(), f'Missing snapshot label on {url}')
+    for name in {p['file'] for p in manifest['pages']}:
+        text = (output / name).read_text()
+        for url, label in WEALTH_LINKS + STORY_LINKS:
+            require('<a href="' + prefix + mapping[url] + '">' + html.escape(label, quote=False) + '</a>' in text, f'{name}: banner lacks {label}')
+        if name not in {mapping[u] for u in SNAPSHOTS}:
+            require(html.escape(OTHER_PAGE, quote=False) in text, f'{name}: missing household introduction')
+    for url, title in [('/', '總覽'), ('/curve', '淨值曲線'), ('/allocation', '資產配置'), ('/spending', '收支分析')]:
+        require('<title>' + title + ' · 分毫</title>' in (output / mapping[url]).read_text(), f'{url} is not the {title} page')
     require('已撤銷第' in undone, 'Undo snapshot does not show the undo it captured')
     # The success text stays; the undo control, and any word telling the reader to press it, does not.
     require('已新增' in after and '撤銷這一批' not in after and '按下方' not in after, 'After snapshot offers a removed control')
