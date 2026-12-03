@@ -479,17 +479,19 @@ ${(() => {
   ];
   // Compare like with like: the page's 固定支出 against actual spending. Not
   // against total outflow -- the investment line is dominated by deploying the
-  // 9.59M top-up, which no schedule ever claimed to cover.
+  // 9.59M top-up, which no schedule ever claimed to cover. The schedule files a
+  // whole mortgage instalment under 貸款還款 and none of it as 固定支出, so the
+  // interest in actual spending comes out here and goes with the principal.
   const scheduledSpend = s.spending;
-  const actualSpend = per(c.expense);
+  const actualSpend = per(c.expense - c.mortgageInterest);
   return card(
     t('對照實際（過去 12 個月）'),
     table(
       [t('項目'), tn('{n} 個月合計', c.months), t('月均')],
       [
         row(t('收入（含一次性）'), c.income, 'up'),
-        row(tc('row', '支出'), -c.expense),
-        row(t('房貸還款'), -c.mortgage),
+        row(t('支出（含房貸利息）'), -c.expense),
+        row(t('房貸還本'), -c.mortgage),
         row(t('淨投入投資'), -c.netInvested),
         row(t('淨額'), c.net, c.net >= 0n ? 'up' : 'down'),
       ],
@@ -508,14 +510,14 @@ ${(() => {
           )
         : '') +
       note(
-        t('<div><b>這頁的「固定支出」每月 {sched}，實際每月支出 {actual}。</b>差 {diff} 全是沒設成排程的花費（外食、醫療、加油、學費…）—— 所以「排程項目淨額 {net}」不能當成可花的錢。</div>', {
+        t('<div><b>這頁的「固定支出」每月 {sched}，實際每月支出（不含房貸利息，排程把整期房貸算在貸款還款）{actual}。</b>差 {diff} 多半是沒設成排程的花費（外食、醫療、加油、學費…）—— 所以「排程項目淨額 {net}」不能當成可花的錢。</div>', {
           sched: money(scheduledSpend), actual: money(actualSpend), diff: money(actualSpend - scheduledSpend), net: money(s.net),
         }) +
-          t('<div>房貸 {mortgage}／月與排程的 {debt} 相符；淨投入投資 {inv}／月遠高於排程的 {saving}，差額通常來自一次性的大筆投入（例如增貸後整筆拿去投資），那不是每月的事。</div>', {
-            mortgage: money(per(c.mortgage)), debt: money(s.debt), inv: money(per(c.netInvested)), saving: money(s.saving),
+          t('<div>房貸實付（本金加利息）{mortgage}／月，排程的貸款還款 {debt}；淨投入投資 {inv}／月，排程 {saving}。投資差很多時，通常來自一次性的大筆投入（例如增貸後整筆拿去投資），那不是每月的事。</div>', {
+            mortgage: money(per(c.mortgage + c.mortgageInterest)), debt: money(s.debt), inv: money(per(c.netInvested)), saving: money(s.saving),
           }) +
           t('<div>上表的收入含一次性項目（增貸、賣車、年終），所以月均會偏高。判斷經常性收支時，請把下面列出的大額項目自己扣掉。</div>') +
-          t('<div class="dim tiny">恆等式：收入 − 支出 − 房貸 − 淨投入 = {net}，實際現金變化 {cash}，差 {gap}。那個差是匯率換算（交易用當日匯率、餘額用期末匯率）—— 只看{base}帳戶時差額為 {baseGap}', {
+          t('<div class="dim tiny">恆等式：收入 − 支出（含房貸利息）− 房貸還本 − 淨投入 = {net}，實際現金變化 {cash}，差 {gap}。那個差是匯率換算（交易用當日匯率、餘額用期末匯率）—— 只看{base}帳戶時差額為 {baseGap}', {
             net: money(c.net), cash: money(c.cashChange), gap: money(c.gap), base: baseName(BASE), baseGap: money(c.baseOnlyGap),
           }) +
           `${c.baseOnlyGap === D.ZERO ? t('，算式本身無誤') : t('，算式有問題')}${t('。</div>')}`,

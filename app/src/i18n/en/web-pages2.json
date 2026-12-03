@@ -1,6 +1,6 @@
 {
   "(未分類)": "(uncategorised)",
-  "只計現金與信用卡帳戶的實際收支；轉帳與投資帳戶的買賣不計。各筆以當日匯率換算 {base}": "Actual income and spending in cash and credit card accounts only; transfers and trades inside investment accounts are left out. Each row converted to {base} at its own date's rate",
+  "只計現金與信用卡帳戶的實際收支，加上房貸利息；房貸還本另列，不算支出；轉帳與投資帳戶的買賣不計。各筆以當日匯率換算 {base}": "Actual income and spending in cash and credit card accounts, plus mortgage interest; mortgage principal is shown on its own and is not spending; transfers and trades inside investment accounts are left out. Each row converted to {base} at its own date's rate",
   "<b>這些數字不完整</b>：{currencies} 沒有匯率，該幣別的收支沒有計入。": "<b>These figures are incomplete</b>: no rate for {currencies}; income and spending in that currency are left out.",
   "年度": "Year",
   "套用": "Apply",
@@ -56,5 +56,6 @@
   "修改這筆": "Edit entry",
   "確定刪除這筆？\n\n{date}　{memo}\n\n刪除無法復原，除非另有備份。": "Delete this entry?\n\n{date}  {memo}\n\nThis cannot be undone unless you have a backup.",
   "← 上一頁": "← Previous",
-  "下一頁 →": "Next →"
+  "下一頁 →": "Next →",
+  "{year} 房貸還本（不計入支出）": "{year} mortgage principal (not spending)"
 }

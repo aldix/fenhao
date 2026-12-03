@@ -19,7 +19,11 @@ import {
   disposalIds,
   distributionHolding,
   distributionRows,
+  cashflowScopeSql,
+  principalRepaid,
+  ROW_AMOUNT_SQL,
 } from '../report.js';
+import { ROLE_BY_KEY, isMapped, unmappedHtml } from '../roles.js';
 import { attributedRows } from '../attribution.js';
 import { adjustmentIds } from '../insurance.js';
 import { tradeDetail } from './pages3.js';
@@ -60,17 +64,18 @@ export function spendingPage(db: DB, q: URLSearchParams): string {
   const unconverted = new Set<string>();
 
   // Only real income/expense: transfers are internal, and investment accounts
-  // book sale proceeds as income, which is not household income.
+  // book sale proceeds as income, which is not household income. Mortgage
+  // interest counts wherever it is booked, principal never (cashflowScopeSql).
   const rows = db
     .prepare(
-      `SELECT t.date, t.type, t.amount, a.currency, a.asset_class,
+      `SELECT t.date, t.type, ${ROW_AMOUNT_SQL} AS amount, a.currency, a.asset_class,
               COALESCE(c.full_name, ?) AS category
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN transaction_splits s ON s.transaction_id = t.id
          LEFT JOIN categories c ON c.id = s.category_id
         WHERE t.bill_id IS NULL AND t.type IN ('income', 'expense')
-          AND a.asset_class IN ('cash', 'credit')`,
+          AND ${cashflowScopeSql()}`,
     )
     .all(t('(未分類)')) as Array<{
     date: string;
@@ -118,12 +123,21 @@ export function spendingPage(db: DB, q: URLSearchParams): string {
   const topCats = [...topLevel].sort((a, b) => (b[1] > a[1] ? 1 : -1)).slice(0, 12);
   const detail = [...catYear].sort((a, b) => (b[1] > a[1] ? 1 : -1)).slice(0, 30);
 
+  // Principal repaid is shown next to the spending, never inside it. A ledger
+  // with a loan but no category for the role is told so rather than shown 0.
+  const principal = year ? principalRepaid(db, `${year}-01-01`, `${year}-12-31`) : null;
+  for (const c of principal?.unconverted ?? []) unconverted.add(c);
+  const loanRoles = (['mortgage_interest', 'mortgage_principal'] as const).filter(
+    (r) => ROLE_BY_KEY.get(r)!.needed(db) && !isMapped(db, r),
+  );
+
   const trendYears = years.slice(0, 8).reverse();
   const trendCats = topCats.slice(0, 5).map(([name]) => name);
 
   return `
 <h1>${t('收支分析')}</h1>
-<p class="sub">${t('只計現金與信用卡帳戶的實際收支；轉帳與投資帳戶的買賣不計。各筆以當日匯率換算 {base}', { base: BASE })}</p>
+<p class="sub">${t('只計現金與信用卡帳戶的實際收支，加上房貸利息；房貸還本另列，不算支出；轉帳與投資帳戶的買賣不計。各筆以當日匯率換算 {base}', { base: BASE })}</p>
+${loanRoles.map((r) => note(unmappedHtml(r))).join('')}
 ${
   unconverted.size
     ? note(t('<b>這些數字不完整</b>：{currencies} 沒有匯率，該幣別的收支沒有計入。', { currencies: [...unconverted].map(esc).join(listSep()) }))
@@ -143,6 +157,7 @@ ${
   ${tile(t('{year} 支出', { year }), money(yExp), 'down')}
   ${tile(t('結餘'), money(yInc - yExp), signClass(yInc - yExp))}
   ${tile(t('月均支出'), yearMonths.length ? money(D.div(yExp, D.parse(String(yearMonths.length)))) : '—')}
+  ${principal && principal.rows ? tile(t('{year} 房貸還本（不計入支出）', { year }), money(principal.total)) : ''}
 </div></section>
 
 ${card(
@@ -310,7 +325,7 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
     args.push(to);
   }
   if (scope === 'cashflow') {
-    where.push("a.asset_class IN ('cash', 'credit')");
+    where.push(cashflowScopeSql());
     // The report leaves valuation adjustments out of spending, so a drill-down
     // has to as well -- a policy's valuation write-down is not money spent.
     where.push(`t.id NOT IN (${adjustmentIds().join(',') || '-1'})`);
@@ -332,7 +347,7 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
   // Summed per currency and converted, so a filtered view states its own total
   // rather than leaving it to be added by hand across pages of 50.
   const sums = db
-    .prepare(`SELECT a.currency AS cur, t.date, t.type, SUM(t.amount) AS minor ${base} GROUP BY 1, 2, 3`)
+    .prepare(`SELECT a.currency AS cur, t.date, t.type, SUM(${ROW_AMOUNT_SQL}) AS minor ${base} GROUP BY 1, 2, 3`)
     .all(...args) as Array<{ cur: string; date: string; type: string; minor: number }>;
   // Converted at each transaction's own date, the way the report does it. Using
   // today's spot instead put this total 34-41 TWD away from the figure that was
@@ -358,9 +373,10 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
   // rates are not expressible in the SQL, so the keys are fetched, converted and
   // sorted here, and only the page's ids go back for the full row.
   const keys = db
-    .prepare(`SELECT t.id, t.date, t.amount, a.currency, a.name AS account, c.full_name AS category ${base}`)
+    .prepare(`SELECT t.id, s.id AS sid, t.date, ${ROW_AMOUNT_SQL} AS amount, a.currency, a.name AS account, c.full_name AS category ${base}`)
     .all(...args) as Array<{
     id: number;
+    sid: number | null;
     date: string;
     amount: number;
     currency: string;
@@ -377,10 +393,13 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
   // had been measured. It sorts after every converted row in either direction,
   // shows '—', and is left out of the share denominator (the total line above
   // already says the figures are incomplete).
-  const converted = new Map<number, D.Dec | null>();
+  // One line per matching split (ROW_AMOUNT_SQL): a debit filed as principal
+  // and interest is two lines, and a filter can match only one of them.
+  const rowKey = (r: { id: number; sid: number | null }) => `${r.id}:${r.sid ?? ''}`;
+  const converted = new Map<string, D.Dec | null>();
   for (const k of keys) {
     const r = rateAt(k.currency, k.date);
-    converted.set(k.id, r === null ? null : D.mul(D.fromMinor(k.amount), r));
+    converted.set(rowKey(k), r === null ? null : D.mul(D.fromMinor(k.amount), r));
   }
   const abs = (v: D.Dec) => (v < 0n ? -v : v);
   const magnitudeTotal = D.sum([...converted.values()].flatMap((v) => (v === null ? [] : [abs(v)])));
@@ -389,8 +408,8 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
     if (sortKey === 'amount') {
       // By size, not by sign: with income and expenses mixed, the biggest
       // numbers are what the question is about, whichever direction they go.
-      const a = abs(converted.get(x.id)!);
-      const b = abs(converted.get(y.id)!);
+      const a = abs(converted.get(rowKey(x))!);
+      const b = abs(converted.get(rowKey(y))!);
       return a < b ? -1 : a > b ? 1 : 0;
     }
     if (sortKey === 'account') return x.account.localeCompare(y.account, 'zh-Hant');
@@ -400,20 +419,21 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
   keys.sort((x, y) => {
     if (sortKey === 'amount') {
       // Unconverted rows last whichever way the list is sorted.
-      const nx = converted.get(x.id) === null;
-      const ny = converted.get(y.id) === null;
+      const nx = converted.get(rowKey(x)) === null;
+      const ny = converted.get(rowKey(y)) === null;
       if (nx || ny) return nx === ny ? (x.date < y.date ? 1 : x.date > y.date ? -1 : y.id - x.id) : nx ? 1 : -1;
     }
     return desc ? -cmp(x, y) : cmp(x, y);
   });
-  const pageIds = keys.slice(offset, offset + PAGE_SIZE).map((k) => k.id);
-  const order = new Map(pageIds.map((id, i) => [id, i]));
+  const pageKeys = keys.slice(offset, offset + PAGE_SIZE).map(rowKey);
+  const pageIds = [...new Set(keys.slice(offset, offset + PAGE_SIZE).map((k) => k.id))];
+  const order = new Map(pageKeys.map((k, i) => [k, i]));
 
   const rows = (
     pageIds.length
       ? (db
           .prepare(
-            `SELECT t.id, t.date, t.type, t.amount, t.transfer_amount, t.comment, t.state,
+            `SELECT t.id, s.id AS sid, t.date, t.type, ${ROW_AMOUNT_SQL} AS amount, t.transfer_amount, t.comment, t.state,
                     a.name AS account, a.currency, ta.name AS toAccount,
                     c.full_name AS category, p.name AS payee,
                     tr.type AS tradeType, tr.quantity, tr.price, tr.commission, sec.name AS security
@@ -429,8 +449,11 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
           )
           .all() as Array<Record<string, unknown>>)
       : []
-  ).sort((x, y) => (order.get(x.id as number) ?? 0) - (order.get(y.id as number) ?? 0)) as Array<{
+  )
+    .filter((x) => order.has(rowKey(x as { id: number; sid: number | null })))
+    .sort((x, y) => (order.get(rowKey(x as { id: number; sid: number | null }))! - order.get(rowKey(y as { id: number; sid: number | null }))!)) as Array<{
     id: number;
+    sid: number | null;
     date: string;
     type: string;
     amount: number;
@@ -576,13 +599,13 @@ ${table(
       // twice is noise, and most rows are in it.
       (r.currency !== BASE
         ? `<br><span class="dim tiny">${(() => {
-            const v = converted.get(r.id);
+            const v = converted.get(rowKey(r));
             return v === null || v === undefined ? `<span title="${t('沒有匯率')}">—</span>` : money(v);
           })()} ${BASE}</span>`
         : ''),
     esc(r.currency),
     (() => {
-      const v = converted.get(r.id);
+      const v = converted.get(rowKey(r));
       if (v === null || v === undefined || magnitudeTotal === D.ZERO) return '<span class="dim">—</span>';
       const share = D.div(abs(v), magnitudeTotal);
       return `<span class="dim">${(Number(D.toString(share, 6)) * 100).toFixed(1)}%</span>`;

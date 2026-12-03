@@ -4,7 +4,9 @@
  * Two decisions shape every number here.
  *
  * **Which accounts count.** By default only `cash` and `credit`, because that
- * is household cash flow. An investment account books sale proceeds as income
+ * is household cash flow, plus mortgage interest wherever it is booked (the
+ * three-leg posting puts it on the loan account), and never mortgage principal,
+ * which pays down a debt rather than spending money (`cashflowScopeSql`). An investment account books sale proceeds as income
  * and a stock purchase as an expense; folding those in would report a stock
  * disposal as that month's income and make the totals meaningless. The wider view
  * is available with `scope: 'all'` for the months when the question really is
@@ -23,7 +25,7 @@ import { adjustmentIds } from './insurance.js';
 import { fxTable, rateLookup } from './networth.js';
 import { baseCurrency } from './base-currency.js';
 import { attributedRows } from './attribution.js';
-import { roleAssignments } from './roles.js';
+import { roleAssignments, roleIds } from './roles.js';
 import { investmentIncomeSql } from './income.js';
 import { positionPerformance } from './performance.js';
 import { t } from './i18n/index.js';
@@ -178,6 +180,64 @@ interface Row {
   payee: string | null;
 }
 
+/**
+ * The amount a row contributes, with `t` the transaction and `s` one of its
+ * `transaction_splits` rows (LEFT JOINed): the split's own signed amount, or the
+ * transaction's when it has no split. An imported entry can carry several
+ * splits -- one bank debit filed as principal and interest -- and charging each
+ * the whole debit counted the payment twice, once under each category.
+ */
+export const ROW_AMOUNT_SQL = 'COALESCE(s.amount, t.amount)';
+
+/**
+ * The `cashflow` scope as a WHERE condition, with `a` the row's account and `s`
+ * its `transaction_splits` row. Household income and spending are the rows on
+ * cash and card accounts, plus mortgage interest wherever it is booked -- a
+ * mortgage payment posts its interest on the loan account, and that interest is
+ * what the house costs to live in. Mortgage principal never counts: it moves
+ * money from the bank into the debt and leaves net worth where it was
+ * (`principalRepaid` reports it on its own). One definition for the report,
+ * its drill-down and the spending page.
+ */
+export function cashflowScopeSql(): string {
+  return (
+    `((a.asset_class IN ('cash', 'credit') OR s.category_id IN ${roleIds(['mortgage_interest'])})` +
+    ` AND (s.category_id IS NULL OR s.category_id NOT IN ${roleIds(['mortgage_principal'])}))`
+  );
+}
+
+/**
+ * Mortgage principal repaid in a date range, in the base currency, each row at
+ * its own date's rate. Not spending (see `cashflowScopeSql`), but money that
+ * left the household's hands, so the spending page shows it beside the total.
+ */
+export function principalRepaid(db: DB, from: string, to: string): { total: D.Dec; rows: number; unconverted: string[] } {
+  const rate = rateLookup(db);
+  const unconverted = new Set<string>();
+  let total = D.ZERO;
+  const rows = db
+    .prepare(
+      `SELECT t.date, ${ROW_AMOUNT_SQL} AS amount, a.currency
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         JOIN transaction_splits s ON s.transaction_id = t.id
+        WHERE t.bill_id IS NULL AND t.type = 'expense'
+          AND s.category_id IN ${roleIds(['mortgage_principal'])}
+          AND t.id NOT IN (${adjustmentIds().join(',') || '-1'})
+          AND t.date >= ? AND t.date <= ?`,
+    )
+    .all(from, to) as Array<{ date: string; amount: number; currency: string }>;
+  for (const r of rows) {
+    const rr = rate(r.currency, r.date);
+    if (rr === null) {
+      unconverted.add(r.currency);
+      continue;
+    }
+    total += -D.mul(D.fromMinor(r.amount), rr);
+  }
+  return { total, rows: rows.length, unconverted: [...unconverted] };
+}
+
 function fetchRows(db: DB, from: string, to: string, scope: Scope): Row[] {
   // Rows AceMoney tagged as a distribution but never categorised. They are not
   // unknown -- `attribution.ts` names the holding each one came from -- and
@@ -191,7 +251,7 @@ function fetchRows(db: DB, from: string, to: string, scope: Scope): Row[] {
   return (db
     .prepare(
       // i18n-ignore (UNCATEGORISED)
-      `SELECT t.id, t.date, t.type, t.amount, a.currency,
+      `SELECT t.id, t.date, t.type, ${ROW_AMOUNT_SQL} AS amount, a.currency,
               COALESCE(c.full_name, '（未分類）') AS category, p.name AS payee
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
@@ -204,7 +264,7 @@ function fetchRows(db: DB, from: string, to: string, scope: Scope): Row[] {
           -- "expense" of its year, filed under whatever category it happened to carry.
           AND t.id NOT IN (${adjustmentIds().join(',') || '-1'})
           AND t.date >= ? AND t.date <= ?
-          ${scope === 'cashflow' ? "AND a.asset_class IN ('cash', 'credit')" : ''}
+          ${scope === 'cashflow' ? `AND ${cashflowScopeSql()}` : ''}
         ORDER BY t.date`,
     )
     .all(from, to) as Array<Row & { id: number }>).map((r) => {
@@ -398,9 +458,19 @@ export interface ActualCashflow {
   to: string;
   months: number;
   income: D.Dec;
-  /** Positive magnitude. Excludes transfers, so no mortgage here. */
+  /**
+   * Positive magnitude, the `cashflow` scope: includes mortgage interest, never
+   * principal or transfers.
+   */
   expense: D.Dec;
+  /**
+   * Mortgage principal paid, prepayments included: what went into the loans
+   * minus the interest already counted in `expense`. Adding the two back gives
+   * the instalments as paid.
+   */
   mortgage: D.Dec;
+  /** All mortgage interest counted in `expense`, wherever it was booked. */
+  mortgageInterest: D.Dec;
   /** Transfers out to investment/insurance/rosca, net of what came back. */
   netInvested: D.Dec;
   net: D.Dec;
@@ -430,7 +500,9 @@ export interface ActualCashflow {
  * surplus. That can read as a healthy surplus while real spending is several
  * times larger, because only a small part of it was ever set up as a bill. Every figure here comes
  * from the ledger instead, and the identity is checked: income minus spending
- * minus mortgage minus net investment must equal the observed change in cash.
+ * minus mortgage principal minus net investment must equal the observed change
+ * in cash. Spending carries the mortgage interest (`cashflowScopeSql`), so the
+ * principal line is the money into the loans less that interest.
  */
 export function actualCashflow(
   db: DB,
@@ -465,11 +537,32 @@ export function actualCashflow(
       D.ZERO,
     );
 
-  const mortgage = move(
-    `SELECT t.date, a.currency, t.transfer_amount AS minor FROM transactions t
+  // The cash side of the payment: what left the paying account, in its own
+  // currency. transfer_amount is the loan's side, in the loan's currency.
+  const intoLoans = move(
+    `SELECT t.date, a.currency, t.amount AS minor FROM transactions t
        JOIN accounts a ON a.id = t.account_id JOIN accounts ta ON ta.id = t.to_account_id
       WHERE ta.asset_class = 'loan' AND t.bill_id IS NULL AND t.date >= ? AND t.date <= ?`,
   );
+  // The scope moved two kinds of row across the cash-account line: interest on
+  // a loan account now counts as spending, principal on a bank or card no
+  // longer does. Shift both into the principal line so the identity still
+  // compares like with like. Each is the negative expense amount, so negated.
+  const roleRows = (role: 'mortgage_interest' | 'mortgage_principal', onCash: boolean | null) =>
+    -move(
+      `SELECT t.date, a.currency, ${ROW_AMOUNT_SQL} AS minor FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         JOIN transaction_splits s ON s.transaction_id = t.id
+        WHERE t.type = 'expense' AND t.bill_id IS NULL
+          AND s.category_id IN ${roleIds([role])}
+          AND (${onCash === null ? '1' : `${onCash ? '' : 'NOT '}a.asset_class IN ('cash', 'credit')`})
+          AND t.id NOT IN (${adjustmentIds().join(',') || '-1'})
+          AND t.date >= ? AND t.date <= ?`,
+    );
+  const mortgage = intoLoans - roleRows('mortgage_interest', false) + roleRows('mortgage_principal', true);
+  // For comparing with the schedule, which counts a whole instalment as 貸款還款
+  // and none of it as spending: principal plus this is the instalment as paid.
+  const mortgageInterest = roleRows('mortgage_interest', null);
   const netInvested =
     move(
       `SELECT t.date, a.currency, t.amount AS minor FROM transactions t
@@ -505,13 +598,13 @@ export function actualCashflow(
     db
       .prepare(
         // i18n-ignore (UNCATEGORISED)
-        `SELECT t.date, t.type, t.amount, a.currency, COALESCE(c.full_name, '（未分類）') AS label
+        `SELECT t.date, t.type, ${ROW_AMOUNT_SQL} AS amount, a.currency, COALESCE(c.full_name, '（未分類）') AS label
            FROM transactions t JOIN accounts a ON a.id = t.account_id
            LEFT JOIN transaction_splits s ON s.transaction_id = t.id
            LEFT JOIN categories c ON c.id = s.category_id
           WHERE t.bill_id IS NULL AND t.type IN ('income', 'expense')
-            AND a.asset_class IN ('cash', 'credit') AND t.date >= ? AND t.date <= ?
-          ORDER BY ABS(t.amount) DESC LIMIT 40`,
+            AND ${cashflowScopeSql()} AND t.date >= ? AND t.date <= ?
+          ORDER BY ABS(${ROW_AMOUNT_SQL}) DESC LIMIT 40`,
       )
       .all(from, to) as Array<{ date: string; type: string; amount: number; currency: string; label: string }>
   )
@@ -559,7 +652,7 @@ export function actualCashflow(
   const baseOnlyGap = tIn + tEx - tOut + tBack - (tBal(to) - tBal(addDays(from, -1)));
 
   return {
-    from, to, months, income, expense, mortgage, netInvested, net, cashChange,
+    from, to, months, income, expense, mortgage, mortgageInterest, netInvested, net, cashChange,
     gap: net - cashChange, baseOnlyGap, oneOffs,
   };
 }

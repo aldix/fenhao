@@ -900,7 +900,7 @@ holds if the drill-down carries everything the total used:
 
 | Must carry | Otherwise |
 |---|---|
-| The report scope (default: cash, bank, card accounts) | Investment-account income shows up in the list |
+| The report scope (default: cash, bank, card accounts plus mortgage interest, never mortgage principal; `cashflowScopeSql()`) | Investment-account income shows up in the list |
 | Per-date FX | Small unexplained differences that look like rounding |
 | Valuation-adjustment exclusions | A write-down appears as spending |
 | Exact subcategory match | A parent's "direct" leaf and its whole subtree both match a prefix |

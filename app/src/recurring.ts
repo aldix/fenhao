@@ -173,7 +173,9 @@ export interface Bill {
    * The mortgage and the rosca are transfers in the ledger but money leaving
    * the household every month as far as the user is concerned, and the fund purchases are
    * savings rather than spending. Grouping by destination answers "how much
-   * must go out this month" without mislabelling any of them as expenses.
+   * must go out this month" without mislabelling any of them as expenses. An
+   * expense bill filed under a mortgage role (principal or interest paid
+   * straight from the bank) is a loan payment too, and goes with the debt.
    */
   bucket: 'income' | 'spending' | 'debt' | 'saving' | 'other';
   /** Signed monthly equivalent in the bill's own currency. */
@@ -194,7 +196,8 @@ export function listBills(db: DB): Bill[] {
               t.account_id, t.to_account_id, t.payee_id,
               a.name AS account, a.currency, ta.name AS toAccount, ta.asset_class AS toClass,
               s.category_id, c.full_name AS category, p.name AS payee,
-              s.category_id IN ${roleIds(['investment_income'])} AS inv
+              s.category_id IN ${roleIds(['investment_income'])} AS inv,
+              s.category_id IN ${roleIds(['mortgage_interest', 'mortgage_principal'])} AS loanCost
          FROM bills b
          JOIN transactions t ON t.bill_id = b.id
          JOIN accounts a ON a.id = t.account_id
@@ -231,13 +234,16 @@ export function listBills(db: DB): Bill[] {
     category: string | null;
     payee: string | null;
     inv: number | null;
+    loanCost: number | null;
   }>).map((r) => {
     const amount = D.fromMinor(r.amount);
     const bucket: Bill['bucket'] =
       r.type === 'income'
         ? 'income'
         : r.type === 'expense'
-          ? 'spending'
+          ? r.loanCost
+            ? 'debt'
+            : 'spending'
           : r.toClass === 'loan' || r.toClass === 'credit'
             ? 'debt'
             : SAVING_CLASSES.has(r.toClass ?? '')

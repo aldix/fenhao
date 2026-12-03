@@ -115,16 +115,16 @@
   },
   "月均": "Monthly average",
   "收入（含一次性）": "Income (incl. one-offs)",
-  "房貸還款": "Mortgage payments",
+  "房貸還本": "Mortgage principal",
   "淨投入投資": "Net invested",
   "淨額": "Net",
   "這段期間的一次性大額（超過 50 萬）": "Large one-off items in this period (over 500k)",
   "收 ": "In ",
   "支 ": "Out ",
-  "<div><b>這頁的「固定支出」每月 {sched}，實際每月支出 {actual}。</b>差 {diff} 全是沒設成排程的花費（外食、醫療、加油、學費…）—— 所以「排程項目淨額 {net}」不能當成可花的錢。</div>": "<div><b>This page's fixed spending is {sched} a month; actual spending is {actual} a month.</b> The {diff} difference is all spending that is not scheduled (eating out, medical, fuel, school fees…), which is why the net of scheduled items, {net}, is not money you can spend.</div>",
-  "<div>房貸 {mortgage}／月與排程的 {debt} 相符；淨投入投資 {inv}／月遠高於排程的 {saving}，差額通常來自一次性的大筆投入（例如增貸後整筆拿去投資），那不是每月的事。</div>": "<div>The mortgage, {mortgage} a month, matches the scheduled {debt}; net investing, {inv} a month, is well above the scheduled {saving}. The difference usually comes from one-off lump sums (say, a top-up loan invested at once), which is not a monthly thing.</div>",
+  "<div><b>這頁的「固定支出」每月 {sched}，實際每月支出（不含房貸利息，排程把整期房貸算在貸款還款）{actual}。</b>差 {diff} 多半是沒設成排程的花費（外食、醫療、加油、學費…）—— 所以「排程項目淨額 {net}」不能當成可花的錢。</div>": "<div><b>This page's fixed spending is {sched} a month; actual spending (mortgage interest left out, since the schedule counts the whole instalment as a loan payment) is {actual} a month.</b> The difference of {diff} is mostly spending that was never scheduled (eating out, medical, fuel, tuition…), so the scheduled net of {net} is not money you can spend.</div>",
+  "<div>房貸實付（本金加利息）{mortgage}／月，排程的貸款還款 {debt}；淨投入投資 {inv}／月，排程 {saving}。投資差很多時，通常來自一次性的大筆投入（例如增貸後整筆拿去投資），那不是每月的事。</div>": "<div>Mortgage paid (principal plus interest): {mortgage} a month; scheduled loan payments {debt}. Net investing: {inv} a month; scheduled {saving}. A large investing gap usually comes from one-off lump sums (say, a top-up loan invested at once), which is not a monthly thing.</div>",
   "<div>上表的收入含一次性項目（增貸、賣車、年終），所以月均會偏高。判斷經常性收支時，請把下面列出的大額項目自己扣掉。</div>": "<div>The income above includes one-off items (a loan top-up, a car sale, a year-end bonus), so the monthly average runs high. For the recurring picture, take out the large items listed below.</div>",
-  "<div class=\"dim tiny\">恆等式：收入 − 支出 − 房貸 − 淨投入 = {net}，實際現金變化 {cash}，差 {gap}。那個差是匯率換算（交易用當日匯率、餘額用期末匯率）—— 只看{base}帳戶時差額為 {baseGap}": "<div class=\"dim tiny\">Identity: income − spending − mortgage − net invested = {net}; actual change in cash {cash}, a gap of {gap}. The gap is currency conversion (transactions at the day's rate, balances at the closing rate): for {base} accounts alone the gap is {baseGap}",
+  "<div class=\"dim tiny\">恆等式：收入 − 支出（含房貸利息）− 房貸還本 − 淨投入 = {net}，實際現金變化 {cash}，差 {gap}。那個差是匯率換算（交易用當日匯率、餘額用期末匯率）—— 只看{base}帳戶時差額為 {baseGap}": "<div class=\"dim tiny\">Identity: income − spending (mortgage interest included) − mortgage principal − net invested = {net}; actual change in cash {cash}, a gap of {gap}. The gap is currency conversion (transactions at the day's rate, balances at the closing rate): for {base} accounts alone the gap is {baseGap}",
   "，算式本身無誤": ", so the formula itself is right",
   "，算式有問題": ", so the formula is wrong",
   "。</div>": ".</div>",
@@ -414,5 +414,6 @@
   " · <a href=\"{href}\">看全部</a>": " · <a href=\"{href}\">see all</a>",
   "field|週期": "Frequency",
   "bill|不計入合計": "Not in the total",
-  "bill|到期日": "Due date"
+  "bill|到期日": "Due date",
+  "支出（含房貸利息）": "Spending (incl. mortgage interest)"
 }

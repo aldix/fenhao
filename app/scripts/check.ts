@@ -3375,6 +3375,7 @@ async function main(): Promise<void> {
     await allocationHistory(home, base);
     await structuredCoupons(home);
     await dividendAnnouncements(home);
+    await mortgageSpending(home);
     const seeded = await configSeed(home);
     await configForms(base, seeded);
     await structuredAndPriceForms(base, seeded);
@@ -3680,6 +3681,213 @@ async function allocationHistory(home: string, base: string): Promise<void> {
     ok(`${d.cols} chart months carry the allocation, today's matches the card, shares re-based with ${big} excluded; ` +
       'ring from the shares (1.49/0.51 as 74.5/25.5, 0.40 shown as 0 at 0.4%), and a past to show when today has none; ' +
       'a held month opens /class as of its month-end with the same totals (a late first quote estimated, fund units in a brokerage account a fund, on both sides), and a 2000 rate lookup is instant');
+}
+
+/**
+ * Mortgage interest is spending wherever it is booked; principal never is and is
+ * shown on its own. Hand-computed synthetic ledgers, one per representation:
+ *
+ * - three legs: salary 100,000, food 1,000, a 30,000 instalment posted as a
+ *   transfer plus 25,000 principal and 5,000 interest on the loan account, and
+ *   a 2,000 principal prepayment booked on the bank. Spending 6,000, principal
+ *   27,000, cash identity 100,000 - 6,000 - 27,000 = 67,000.
+ * - imported split: one 30,000 bank debit with two splits, principal 25,000 and
+ *   interest 5,000. Spending 5,000, principal 25,000, no cash gap.
+ * - USD loan: TWD 30,000 sent as USD 1,000 at 30, USD 900 principal and USD 100
+ *   interest on the loan. Interest TWD 3,000, principal 27,000, cash -30,000.
+ * - 排程收支 comparison, last month: the 30,000 instalment as three legs and as
+ *   two bank expenses each read as 2,500 a month paid (principal plus interest),
+ *   and actual spending there leaves the interest out (food 1,200 = 100 a month).
+ */
+async function mortgageSpending(home: string): Promise<void> {
+  console.log('\n▸ mortgage interest in spending');
+  const { open } = await import('../src/db.js');
+  const { initDatabase } = await import('../src/init.js');
+  const { saveAccount } = await import('../src/accounts.js');
+  const { addEntry } = await import('../src/entry.js');
+  const { postingCategory, removeRole } = await import('../src/roles.js');
+  const { buildReport, principalRepaid, actualCashflow } = await import('../src/report.js');
+  const { spendingPage, transactionsPage } = await import('../src/web/pages2.js');
+  const { recurringPage } = await import('../src/web/pages4.js');
+  const D = await import('../src/decimal.js');
+  const before = failures;
+  const m = (d: bigint) => D.toString(d, 0);
+
+  const ledger = (name: string, loanCurrency = 'TWD') => {
+    const db = open(join(home, `mortgage-${name}.sqlite`));
+    initDatabase(db, { base: 'TWD' });
+    const account = (n: string, assetClass: string, currency = 'TWD') => {
+      const r = saveAccount(db, { name: n, currency, assetClass, initialBalance: '0', ...(assetClass === 'cash' ? { deposit: true } : {}) });
+      if (!r.ok || !r.id) throw new Error(r.error);
+      return r.id;
+    };
+    const bank = account('Example bank', 'cash');
+    const loan = account('Example mortgage', 'loan', loanCurrency);
+    const role = (r: 'salary' | 'mortgage_interest' | 'mortgage_principal') => {
+      const c = postingCategory(db, r);
+      if (!c) throw new Error(`starter tree has no ${r}`);
+      return c.id;
+    };
+    const add = (date: string, type: 'expense' | 'income' | 'transfer', accountId: number, amount: string, extra: Record<string, unknown> = {}) => {
+      const r = addEntry(db, { date, type, accountId, amount, ...extra });
+      if (!r.ok || !r.id) throw new Error(r.error);
+      return r.id;
+    };
+    return { db, bank, loan, role, add };
+  };
+
+  // Three legs, plus principal booked on the bank.
+  {
+    const { db, bank, loan, role, add } = ledger('legs');
+    try {
+      add('2030-03-01', 'income', bank, '100000', { categoryId: role('salary') });
+      add('2030-03-02', 'expense', bank, '1000', { comment: 'food (check)' });
+      add('2030-03-05', 'transfer', bank, '30000', { toAccountId: loan });
+      add('2030-03-05', 'expense', loan, '25000', { categoryId: role('mortgage_principal'), comment: 'principal leg (check)' });
+      add('2030-03-05', 'expense', loan, '5000', { categoryId: role('mortgage_interest'), comment: 'interest leg (check)' });
+      add('2030-03-20', 'expense', bank, '2000', { categoryId: role('mortgage_principal'), comment: 'prepayment on bank (check)' });
+
+      const report = buildReport(db, { from: '2030-01-01', to: '2030-12-31' });
+      if (m(report.expense) !== '6000' || m(report.income) !== '100000')
+        fail(`three legs, report cashflow: income ${m(report.income)} expense ${m(report.expense)}, want 100000 / 6000`);
+      const all = buildReport(db, { from: '2030-01-01', to: '2030-12-31', scope: 'all' });
+      if (m(all.expense) !== '33000') fail(`three legs, report all scope: expense ${m(all.expense)}, want 33000 (every expense row)`);
+      const p = principalRepaid(db, '2030-01-01', '2030-12-31');
+      if (m(p.total) !== '27000' || p.rows !== 2) fail(`three legs, principalRepaid: ${m(p.total)} over ${p.rows} rows, want 27000 over 2`);
+      const drill = transactionsPage(db, new URLSearchParams({ scope: 'cashflow', type: 'expense', from: '2030-01-01', to: '2030-12-31' }));
+      if (!drill.includes('interest leg (check)') || !drill.includes('food (check)')) fail('three legs: cashflow drill-down misses the interest leg or the food row');
+      if (drill.includes('principal leg (check)') || drill.includes('prepayment on bank (check)')) fail('three legs: cashflow drill-down lists mortgage principal');
+      const page = spendingPage(db, new URLSearchParams({ year: '2030' }));
+      if (!page.includes('2030 房貸還本') || !/>27,000</.test(page)) fail('three legs: spending page does not show 27,000 principal on its own');
+      if (!/>6,000</.test(page)) fail('three legs: spending page total spending is not 6,000');
+      if (/未對應/.test(page)) fail('spending page says 未對應 with both mortgage roles mapped');
+      const c = actualCashflow(db, { today: '2030-05-15', months: 12 });
+      if (m(c.expense) !== '6000' || m(c.mortgage) !== '27000' || m(c.mortgageInterest) !== '5000')
+        fail(`three legs, actualCashflow: expense ${m(c.expense)} principal ${m(c.mortgage)} interest ${m(c.mortgageInterest)}, want 6000 / 27000 / 5000`);
+      if (m(c.net) !== '67000' || m(c.cashChange) !== '67000' || c.gap !== 0n || c.baseOnlyGap !== 0n)
+        fail(`three legs, actualCashflow identity: net ${m(c.net)} cash ${m(c.cashChange)} gap ${m(c.gap)} base gap ${m(c.baseOnlyGap)}`);
+      // A ledger with a loan and no principal category says so instead of a 0.
+      const r = removeRole(db, 'mortgage_principal', role('mortgage_principal'));
+      if (!r.ok) throw new Error(r.error);
+      if (!/未對應/.test(spendingPage(db, new URLSearchParams({ year: '2030' })))) fail('spending page with a loan and no principal role does not say 未對應');
+    } finally {
+      db.close();
+    }
+  }
+
+  // One imported bank debit split into principal and interest, as book-import writes it.
+  {
+    const { db, bank, role } = ledger('split');
+    try {
+      const tx = Number(
+        db.prepare("INSERT INTO transactions (date, type, amount, comment, account_id) VALUES ('2030-03-05', 'expense', ?, 'split instalment (check)', ?)")
+          .run(-3000000, bank).lastInsertRowid,
+      );
+      const split = db.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount, comment) VALUES (?, ?, ?, NULL)');
+      split.run(tx, role('mortgage_principal'), -2500000);
+      split.run(tx, role('mortgage_interest'), -500000);
+      const report = buildReport(db, { from: '2030-01-01', to: '2030-12-31' });
+      if (m(report.expense) !== '5000') fail(`imported split: report spending ${m(report.expense)}, want 5000`);
+      const all = buildReport(db, { from: '2030-01-01', to: '2030-12-31', scope: 'all' });
+      if (m(all.expense) !== '30000') fail(`imported split: report all scope ${m(all.expense)}, want 30000 (the debit once)`);
+      const p = principalRepaid(db, '2030-01-01', '2030-12-31');
+      if (m(p.total) !== '25000') fail(`imported split: principalRepaid ${m(p.total)}, want 25000`);
+      const page = spendingPage(db, new URLSearchParams({ year: '2030' }));
+      if (!/>5,000</.test(page) || !/>25,000</.test(page)) fail('imported split: spending page does not show 5,000 spending and 25,000 principal');
+      const drill = transactionsPage(db, new URLSearchParams({ scope: 'cashflow', type: 'expense', from: '2030-01-01', to: '2030-12-31' }));
+      if (!drill.includes('-5,000.00') || drill.includes('-30,000.00') || drill.includes('-25,000.00'))
+        fail('imported split: the cashflow drill-down does not list the interest split alone at 5,000');
+      const c = actualCashflow(db, { today: '2030-05-15', months: 12 });
+      if (m(c.expense) !== '5000' || m(c.mortgage) !== '25000' || m(c.mortgageInterest) !== '5000' || c.gap !== 0n || m(c.cashChange) !== '-30000')
+        fail(`imported split, actualCashflow: expense ${m(c.expense)} principal ${m(c.mortgage)} interest ${m(c.mortgageInterest)} cash ${m(c.cashChange)} gap ${m(c.gap)}`);
+    } finally {
+      db.close();
+    }
+  }
+
+  // A USD loan paid from a TWD bank at 30.
+  {
+    const { db, bank, loan, role, add } = ledger('usd', 'USD');
+    try {
+      db.prepare("INSERT INTO fx_rates (date, base, quote, rate, source) VALUES ('2030-01-01', 'USD', 'TWD', '30', 'synthetic:check')").run();
+      add('2030-03-05', 'transfer', bank, '30000', { toAccountId: loan, transferAmount: '1000' });
+      add('2030-03-05', 'expense', loan, '900', { categoryId: role('mortgage_principal') });
+      add('2030-03-05', 'expense', loan, '100', { categoryId: role('mortgage_interest') });
+      const p = principalRepaid(db, '2030-01-01', '2030-12-31');
+      const report = buildReport(db, { from: '2030-01-01', to: '2030-12-31' });
+      const c = actualCashflow(db, { today: '2030-05-15', months: 12 });
+      if (m(report.expense) !== '3000' || m(p.total) !== '27000') fail(`USD loan: spending ${m(report.expense)} principal ${m(p.total)}, want 3000 / 27000`);
+      if (m(c.mortgage) !== '27000' || m(c.mortgageInterest) !== '3000' || m(c.cashChange) !== '-30000' || c.gap !== 0n || c.baseOnlyGap !== 0n)
+        fail(`USD loan, actualCashflow: principal ${m(c.mortgage)} interest ${m(c.mortgageInterest)} cash ${m(c.cashChange)} gap ${m(c.gap)} base gap ${m(c.baseOnlyGap)}`);
+    } finally {
+      db.close();
+    }
+  }
+
+  // 排程收支's comparison, in the window it reads (the last 12 whole months).
+  const now = new Date();
+  const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 5)).toISOString().slice(0, 10);
+  for (const shape of ['legs', 'bank'] as const) {
+    const { db, bank, loan, role, add } = ledger(`recurring-${shape}`);
+    try {
+      add(lastMonth, 'expense', bank, '1200');
+      if (shape === 'legs') {
+        add(lastMonth, 'transfer', bank, '30000', { toAccountId: loan });
+        add(lastMonth, 'expense', loan, '25000', { categoryId: role('mortgage_principal') });
+        add(lastMonth, 'expense', loan, '5000', { categoryId: role('mortgage_interest') });
+      } else {
+        add(lastMonth, 'expense', bank, '25000', { categoryId: role('mortgage_principal') });
+        add(lastMonth, 'expense', bank, '5000', { categoryId: role('mortgage_interest') });
+      }
+      const c = actualCashflow(db);
+      if (m(c.mortgage + c.mortgageInterest) !== '30000' || m(c.expense - c.mortgageInterest) !== '1200' || c.gap !== 0n)
+        fail(`排程收支 ${shape}: paid ${m(c.mortgage + c.mortgageInterest)} spending without interest ${m(c.expense - c.mortgageInterest)} gap ${m(c.gap)}, want 30000 / 1200 / 0`);
+      const page = recurringPage(db, new URLSearchParams());
+      if (!page.includes('房貸實付（本金加利息）2,500') || !page.includes('排程把整期房貸算在貸款還款）100'))
+        fail(`排程收支 ${shape}: the comparison does not read 2,500 a month paid and 100 a month spending`);
+    } finally {
+      db.close();
+    }
+  }
+
+  // Schedules and their postings in one ledger: food 1,200 and a mortgage paid
+  // from the bank as two expense bills, principal 25,000 and interest 5,000,
+  // each posted on schedule for the last 12 whole months. The mortgage bills
+  // are 貸款還款 on the schedule side as they are on the actual side, so the
+  // comparison reads 1,200 against 1,200 and 30,000 against 30,000.
+  {
+    const R = await import('../src/recurring.js');
+    const { db, bank, role } = ledger('recurring-bills');
+    try {
+      const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 12, 5)).toISOString().slice(0, 10);
+      const bill = (amount: string, categoryId: number | null) => {
+        const r = R.saveBill(db, { type: 'expense', accountId: bank, amount, categoryId, nextDate: first, frequency: 'monthly' });
+        if (!r.ok || !r.id) throw new Error(r.error);
+        return r.id;
+      };
+      const ids = [bill('1200', null), bill('25000', role('mortgage_principal')), bill('5000', role('mortgage_interest'))];
+      for (const id of ids)
+        for (let i = 0; i < 12; i++) {
+          const r = R.postBill(db, id);
+          if (!r.ok) throw new Error(r.error);
+        }
+      const buckets = R.listBills(db).map((b) => `${D.toString(-b.amount, 0)} ${b.bucket}`).sort().join('; ');
+      if (buckets !== '1200 spending; 25000 debt; 5000 debt') fail(`mortgage expense bills: buckets ${buckets}, want food spending and both mortgage bills debt`);
+      const c = actualCashflow(db);
+      if (m(c.mortgage + c.mortgageInterest) !== '360000' || m(c.expense - c.mortgageInterest) !== '14400' || c.gap !== 0n)
+        fail(`mortgage expense bills, actualCashflow: paid ${m(c.mortgage + c.mortgageInterest)} spending without interest ${m(c.expense - c.mortgageInterest)} gap ${m(c.gap)}, want 360000 / 14400 / 0`);
+      const page = recurringPage(db, new URLSearchParams());
+      if (!page.includes('「固定支出」每月 1,200') || !page.includes('排程把整期房貸算在貸款還款）1,200') || !page.includes('差 0 多半'))
+        fail('mortgage expense bills: 排程收支 does not compare 1,200 scheduled with 1,200 actual spending');
+      if (!page.includes('房貸實付（本金加利息）30,000／月，排程的貸款還款 30,000'))
+        fail('mortgage expense bills: 排程收支 does not compare 30,000 paid with 30,000 scheduled loan payments');
+    } finally {
+      db.close();
+    }
+  }
+
+  if (failures === before)
+    ok('mortgage in spending: interest counted wherever booked and principal on its own, for three legs, an imported split debit (split amounts, drill-down line) and a USD loan (cash side of the transfer); the cash identity exact in each; 排程收支 compares the instalment paid (principal plus all interest) and spending without interest, three legs and bank-booked alike, and with mortgage expense bills posted on schedule both sides match; an unmapped role named');
 }
 
 /**
