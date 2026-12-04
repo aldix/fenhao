@@ -15,7 +15,6 @@
   "刷 {cur} 卡，金額隨匯率變動": "Charged to a {cur} card; the amount moves with the exchange rate",
   "自動": "Auto",
   "手動": "Manual",
-  "確定刪除這筆週期收支？": "Delete this recurring bill?",
   "每月合計 {amount} {cur}": "Monthly total {amount} {cur}",
   "（{parts} 換算）": " (converted from {parts})",
   " ＋ ": " + ",
@@ -76,6 +75,8 @@
     "other": "this posting wrote {n} entries, deleted together"
   },
   "刪掉後排程退回這天": "Deleting moves the schedule back to this date",
+  "排程已刪除<br>刪掉這次過帳不會讓它回來": "Bill deleted<br>deleting this posting does not bring it back",
+  "這個排程已刪除，不會因此回來。": "The bill itself was deleted and does not come back.",
   "後面還有更新的過帳<br>排程日期不會動": "A later posting exists<br>the schedule date stays",
   "刪掉 {date} 這次過帳？": "Delete the {date} posting? ",
   "會一併刪掉 {n} 筆。": {
@@ -415,5 +416,6 @@
   "field|週期": "Frequency",
   "bill|不計入合計": "Not in the total",
   "bill|到期日": "Due date",
-  "支出（含房貸利息）": "Spending (incl. mortgage interest)"
+  "支出（含房貸利息）": "Spending (incl. mortgage interest)",
+  "確定刪除這筆週期收支？已經過帳的交易會留在帳上。": "Delete this recurring bill? Entries already posted from it stay in the ledger."
 }

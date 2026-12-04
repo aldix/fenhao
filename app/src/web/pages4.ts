@@ -160,11 +160,11 @@ export function recurringPage(db: DB, q: URLSearchParams): string {
                 : ''),
             b.frequency === 'monthly' ? '<span class="dim">—</span>' : money(per, 0),
             b.automatic ? `<span class="pill">${t('自動')}</span>` : `<span class="dim tiny">${t('手動')}</span>`,
+            // Imported bills can be deleted too: deleteBill records their uid in
+            // deleted_imports, so a re-import does not bring them back.
             `<a href="/recurring/edit?id=${b.id}" class="rowact">${rowIcon('edit')}</a>` +
-              (b.origin === 'app'
-                ? `<form method="post" action="/recurring/delete" style="display:inline" data-confirm="${esc(t('確定刪除這筆週期收支？'))}">
-                     <input type="hidden" name="id" value="${b.id}"><button type="submit" class="rowact">${rowIcon('delete')}</button></form>`
-                : ''),
+              `<form method="post" action="/recurring/delete" style="display:inline" data-confirm="${esc(t('確定刪除這筆週期收支？已經過帳的交易會留在帳上。'))}">
+                     <input type="hidden" name="id" value="${b.id}"><button type="submit" class="rowact">${rowIcon('delete')}</button></form>`,
           ];
         }),
         ['', '', '', '', 'r', 'r', '', ''],
@@ -360,13 +360,16 @@ ${(() => {
           (p.legs > 1 ? `<br><span class="dim tiny">${tn('這次過帳寫了 {n} 筆，會一起刪', p.legs)}</span>` : ''),
         accountLink(p.accountId, p.account),
         `${money(p.amount < 0n ? -p.amount : p.amount, 0)} <span class="dim tiny">${esc(p.currency)}</span>`,
-        p.movesSchedule
-          ? `<span class="dim tiny">${t('刪掉後排程退回這天')}</span>`
-          : `<span class="dim tiny">${t('後面還有更新的過帳<br>排程日期不會動')}</span>`,
+        p.billDeleted
+          ? `<span class="dim tiny">${t('排程已刪除<br>刪掉這次過帳不會讓它回來')}</span>`
+          : p.movesSchedule
+            ? `<span class="dim tiny">${t('刪掉後排程退回這天')}</span>`
+            : `<span class="dim tiny">${t('後面還有更新的過帳<br>排程日期不會動')}</span>`,
         `<form method="post" action="/recurring/unpost" style="display:inline"
                data-confirm="${esc(t('刪掉 {date} 這次過帳？', { date: p.date }) + (
                  p.legs > 1 ? tn('會一併刪掉 {n} 筆。', p.legs) : ''
-               ) + (p.movesSchedule ? t('排程的下次日期會退回這天。') : ''))}">
+               ) + (p.movesSchedule ? t('排程的下次日期會退回這天。') : '')
+                 + (p.billDeleted ? t('這個排程已刪除，不會因此回來。') : ''))}">
            <input type="hidden" name="id" value="${p.id}">
            <button type="submit" class="rowact">${rowIcon('delete')}</button></form>`,
       ]),

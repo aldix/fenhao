@@ -1103,8 +1103,16 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
       pdb.prepare('UPDATE transactions SET amount = 4000, transfer_amount = 4000 WHERE id = ?').run(finDPost);
       eq('one card, final payment in part: the replacement takes the rest', [changes(A.planAutopay(pdb, DOnly)), A.applyAutopay(pdb, DOnly).applied, tm(repD), A.applyAutopay(pdb, DOnly).applied ?? false], [[['update', '60']], true, 6000, false]);
       eq('two printed cards, one destination: the total less what was paid', [changes(A.planAutopay(pdb, DE)), A.applyAutopay(pdb, DE).applied, tm(repD), A.applyAutopay(pdb, DE).applied ?? false, nextOf(repD)], [[['update', '110']], true, 11000, false, '2030-11-02']);
+      // The schedule that paid is deleted: its payment still counts for the period.
+      eq('paying schedule still there: the replacement takes the rest', changes(A.planAutopay(pdb, DOnly)), [['update', '60']]);
+      if (!R.deleteBill(pdb, finD).ok) fail('delete the paying schedule');
+      eq('paying schedule deleted: the replacement still takes the rest', changes(A.planAutopay(pdb, DOnly)), [['update', '60']]);
+      pdb.prepare('UPDATE transactions SET amount = 10000, transfer_amount = 10000 WHERE id = ?').run(finDPost);
+      eq('paying schedule deleted, paid in full: nothing more scheduled', changes(A.planAutopay(pdb, DOnly)), [['skip', '0']]);
+      pdb.prepare('UPDATE transactions SET amount = 4000, transfer_amount = 4000 WHERE id = ?').run(finDPost);
       unpost(finDPost);
       for (const id of [finD, repD]) if (!R.deleteBill(pdb, id).ok) fail('drop probe schedule');
+      if (pdb.prepare('SELECT 1 FROM bills WHERE id = ?').get(finD)) fail('a deleted schedule with no postings left is still stored');
       // E's final 50 went to D; both have a replacement due: each takes its share less what reached it.
       const finE = billP(cE, '50', '2030-11-02', 1);
       const finEPost = post(finE, '50');
@@ -3376,6 +3384,7 @@ async function main(): Promise<void> {
     await structuredCoupons(home);
     await dividendAnnouncements(home);
     await mortgageSpending(home);
+    await deletePostedBill(home);
     const seeded = await configSeed(home);
     await configForms(base, seeded);
     await structuredAndPriceForms(base, seeded);
@@ -3699,6 +3708,69 @@ async function allocationHistory(home: string, base: string): Promise<void> {
  *   two bank expenses each read as 2,500 a month paid (principal plus interest),
  *   and actual spending there leaves the interest out (food 1,200 = 100 a month).
  */
+/**
+ * Deleting a recurring bill that was posted keeps what it posted, still grouped:
+ * an agent's three-leg mortgage posting undoes whole after the schedule is gone.
+ * On a copy of the demo ledger.
+ */
+async function deletePostedBill(home: string): Promise<void> {
+  console.log('\n▸ deleting a posted recurring bill');
+  const { open } = await import('../src/db.js');
+  const R = await import('../src/recurring.js');
+  const { proposeBillPost, confirmDraft, undoAgentBatch } = await import('../src/mcp/drafts.js');
+  const { recurringPage } = await import('../src/web/pages4.js');
+  const before = failures;
+  const path = join(home, 'delete-posted-bill.sqlite');
+  const src = open(join(home, 'ledger.sqlite'));
+  src.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+  src.close();
+  const db = open(path);
+  try {
+    const p = { id: 'stdio', label: 'check', canWrite: true, transport: 'stdio' as const };
+    const mortgage = R.listBills(db).find((b) => b.toAssetClass === 'loan');
+    if (!mortgage) throw new Error('demo has no mortgage bill');
+    const balances = () => JSON.stringify(db.prepare('SELECT account_id, SUM(amount) AS s FROM transactions WHERE bill_id IS NULL GROUP BY account_id ORDER BY account_id').all());
+    const start = balances();
+    const draft = proposeBillPost(db, p, { bill_id: mortgage.id }).data as { draft_id: string };
+    const done = confirmDraft(db, p, draft.draft_id, { allow_history_change: true }).data as { batch_id: number; transaction_ids: number[] };
+    const ids = done.transaction_ids;
+    const alive = () => ids.filter((id) => db.prepare('SELECT 1 FROM transactions WHERE id = ?').get(id)).length;
+    if (ids.length !== 3) fail(`agent mortgage posting wrote ${ids.length} rows, want 3`);
+    const posted = (db.prepare('SELECT COUNT(*) AS n FROM transactions WHERE from_bill = ?').get(mortgage.id) as { n: number }).n;
+    // The recent-postings row for this posting: before the delete it moves the
+    // schedule back; after it the schedule is gone and the copy must say so.
+    const recent = () => R.recentPosts(db, 200).find((r) => r.id === Math.min(...ids));
+    const unpostForm = () => {
+      const page = recurringPage(db, new URLSearchParams());
+      const at = page.indexOf(`<input type="hidden" name="id" value="${Math.min(...ids)}">`);
+      return at < 0 ? '' : page.slice(page.lastIndexOf('<tr', at), at);
+    };
+    const r0 = recent();
+    if (!r0 || !r0.movesSchedule || r0.billDeleted || !unpostForm().includes('排程的下次日期會退回這天'))
+      fail('the latest posting of a live bill should say the schedule moves back');
+    if (!R.deleteBill(db, mortgage.id).ok) fail('delete the posted mortgage bill');
+    const r1 = recent();
+    const form = unpostForm();
+    if (!r1 || r1.movesSchedule || !r1.billDeleted) fail(`recentPosts after the delete: ${JSON.stringify(r1)}, want billDeleted and no schedule move`);
+    if (!form.includes('排程已刪除<br>') || !form.includes('這個排程已刪除') || form.includes('排程的下次日期會退回這天'))
+      fail('the recent-postings row of a deleted bill still says the schedule moves back');
+    if (R.listBills(db).some((b) => b.id === mortgage.id) || R.duePosts(db, { lookaheadDays: 400 }).some((d) => d.bill.id === mortgage.id))
+      fail('a deleted bill is still listed or comes due');
+    if (recurringPage(db, new URLSearchParams()).includes(`name="id" value="${mortgage.id}"`)) fail('a deleted bill still has a row on 週期收支');
+    if ((db.prepare('SELECT COUNT(*) AS n FROM transactions WHERE from_bill = ?').get(mortgage.id) as { n: number }).n !== posted || alive() !== 3)
+      fail('deleting the bill dropped or unlinked entries it had posted');
+    if (R.postBill(db, mortgage.id).ok) fail('a deleted bill can still be posted');
+    const u = undoAgentBatch(db, p, done.batch_id).data as { removed: number };
+    if (u.removed !== 1 || alive() !== 0) fail(`undo after the bill was deleted left ${alive()} of 3 legs`);
+    if (balances() !== start) fail('undo after the bill was deleted did not restore the balances');
+  } finally {
+    db.close();
+    rmSync(path, { force: true });
+  }
+  if (failures === before)
+    ok('deleting a posted bill: gone from 週期收支, due and posting; its entries stay linked, the recent postings say the bill is deleted instead of moving it back, and an agent mortgage posting undoes all three legs afterwards');
+}
+
 async function mortgageSpending(home: string): Promise<void> {
   console.log('\n▸ mortgage interest in spending');
   const { open } = await import('../src/db.js');
@@ -3881,13 +3953,25 @@ async function mortgageSpending(home: string): Promise<void> {
         fail('mortgage expense bills: 排程收支 does not compare 1,200 scheduled with 1,200 actual spending');
       if (!page.includes('房貸實付（本金加利息）30,000／月，排程的貸款還款 30,000'))
         fail('mortgage expense bills: 排程收支 does not compare 30,000 paid with 30,000 scheduled loan payments');
+      // An imported bill gets the same delete button as one made here, and
+      // deleting it is remembered so a re-import does not bring it back.
+      db.prepare("UPDATE bills SET origin = 'import', uid = 'check-imported-bill' WHERE id = ?").run(ids[0]);
+      const form = `<input type="hidden" name="id" value="${ids[0]}">`;
+      if (!recurringPage(db, new URLSearchParams()).includes(form)) fail('imported bill: 週期收支 has no delete button for it');
+      // It has been posted twelve times: those entries stay, no longer tied to it.
+      const posted = () => (db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE bill_id IS NULL AND amount = -120000").get() as { n: number }).n;
+      const before = posted();
+      if (!R.deleteBill(db, ids[0]!).ok || db.prepare("SELECT uid FROM deleted_imports WHERE uid = 'check-imported-bill'").get() === undefined)
+        fail('imported bill: delete did not record deleted_imports');
+      if (before !== 12 || posted() !== 12) fail(`posted bill: delete should keep its 12 entries (had ${before}, now ${posted()})`);
+      if (recurringPage(db, new URLSearchParams()).includes(form)) fail('imported bill: still listed after delete');
     } finally {
       db.close();
     }
   }
 
   if (failures === before)
-    ok('mortgage in spending: interest counted wherever booked and principal on its own, for three legs, an imported split debit (split amounts, drill-down line) and a USD loan (cash side of the transfer); the cash identity exact in each; 排程收支 compares the instalment paid (principal plus all interest) and spending without interest, three legs and bank-booked alike, and with mortgage expense bills posted on schedule both sides match; an unmapped role named');
+    ok('mortgage in spending: interest counted wherever booked and principal on its own, for three legs, an imported split debit (split amounts, drill-down line) and a USD loan (cash side of the transfer); the cash identity exact in each; 排程收支 compares the instalment paid (principal plus all interest) and spending without interest, three legs and bank-booked alike, and with mortgage expense bills posted on schedule both sides match; an imported bill has a delete button, deleting a posted bill keeps its entries and its delete is remembered; an unmapped role named');
 }
 
 /**

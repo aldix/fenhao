@@ -480,7 +480,17 @@ export function deleteBill(db: DB, id: number): BillResult {
       db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(r.id);
       db.prepare('DELETE FROM transactions WHERE id = ?').run(r.id);
     }
-    db.prepare('DELETE FROM bills WHERE id = ?').run(id);
+    // A bill that was ever posted keeps its row, without a template: listBills,
+    // duePosts, postBill and autopay all start from the template, so it no
+    // longer shows or comes due, while the entries posted from it keep their
+    // from_bill. That link is what groups a posting's legs for unpost and agent
+    // undo, and what tells autopay a period was already paid -- clearing it
+    // broke both. Only a bill with no postings is removed outright. Origin
+    // 'app': a re-import neither deletes the row under those entries nor, with
+    // its uid recorded above, brings the schedule back.
+    const posted = db.prepare('SELECT 1 FROM transactions WHERE from_bill = ? LIMIT 1').get(id);
+    if (posted) db.prepare("UPDATE bills SET origin = 'app' WHERE id = ?").run(id);
+    else db.prepare('DELETE FROM bills WHERE id = ?').run(id);
   })();
   return { ok: true, id };
 }
@@ -1090,6 +1100,8 @@ export interface PostedEntry {
   legs: number;
   /** False when a newer posting of the same bill exists, so next_date stays put. */
   movesSchedule: boolean;
+  /** The bill was deleted after this posting (its row is kept, its template is not). */
+  billDeleted: boolean;
 }
 
 /**
@@ -1112,7 +1124,8 @@ export function recentPosts(db: DB, limit = 24): PostedEntry[] {
                   WHERE tx.from_bill = t.from_bill AND tx.date = t.date
                   ORDER BY tx.id LIMIT 1) AS amount,
                 (SELECT COUNT(*) FROM transactions n
-                  WHERE n.from_bill = t.from_bill AND n.date > t.date) AS newer
+                  WHERE n.from_bill = t.from_bill AND n.date > t.date) AS newer,
+                NOT EXISTS (SELECT 1 FROM transactions tpl WHERE tpl.bill_id = t.from_bill) AS deleted
            FROM transactions t
            JOIN accounts a ON a.id = t.account_id
            LEFT JOIN transactions bt ON bt.bill_id = t.from_bill
@@ -1133,6 +1146,7 @@ export function recentPosts(db: DB, limit = 24): PostedEntry[] {
       label: string | null;
       amount: number;
       newer: number;
+      deleted: number;
     }>
   ).map((r) => ({
     id: r.id,
@@ -1144,7 +1158,10 @@ export function recentPosts(db: DB, limit = 24): PostedEntry[] {
     currency: r.currency,
     label: (r.label ?? '').trim() || r.account,
     amount: D.fromMinor(r.amount),
-    movesSchedule: r.newer === 0,
+    // A deleted bill has no schedule left to move back: deleteBill keeps its
+    // row only so these postings stay grouped.
+    movesSchedule: r.newer === 0 && !r.deleted,
+    billDeleted: r.deleted === 1,
   }));
 }
 
