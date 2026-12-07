@@ -11,6 +11,7 @@ import { cathay } from './cathay.js';
 import { ctbc } from './ctbc.js';
 import { dbs } from './dbs.js';
 import { fubon } from './fubon.js';
+import { hncb } from './hncb.js';
 import { sinopac } from './sinopac.js';
 import { taishin } from './taishin.js';
 import type { ParsedStatement, StatementParser } from './types.js';
@@ -29,7 +30,19 @@ function addMonths(iso: string, n: number): string {
 export type { LineKind, ParsedStatement, StatementCard, StatementLine, StatementParser } from './types.js';
 
 /** Order matters only when two parsers could claim the same text; detection is specific enough that none do. */
-export const PARSERS: StatementParser[] = [ctbc, taishin, dbs, sinopac, cathay, fubon];
+export const PARSERS: StatementParser[] = [ctbc, taishin, dbs, sinopac, cathay, fubon, hncb];
+
+/** The caution shown with a statement read by a parser built from synthetic statements only; null otherwise. */
+export function unverifiedNote(issuer: string): string | null {
+  return PARSERS.find((p) => p.id === issuer)?.unverified
+    ? t('這家的帳單版面還沒用真實帳單驗證過：只在測試帳本試，先別匯入正式帳本。')
+    : null;
+}
+
+/** The issuers as shown to the user, an unverified layout marked as such. */
+export function issuerNames(): string[] {
+  return PARSERS.map((p) => t(p.name) + (p.unverified ? t('（版面未經真實帳單驗證）') : ''));
+}
 
 export function detectIssuer(text: string): StatementParser | null {
   return PARSERS.find((p) => p.detect(text)) ?? null;
@@ -46,7 +59,7 @@ export function cleanText(text: string): string {
 export function parseStatementText(text: string): ParsedStatement {
   const clean = cleanText(text);
   const p = detectIssuer(clean);
-  if (!p) throw new Error(t('認不出是哪一家的信用卡帳單（支援：{issuers}）', { issuers: PARSERS.map((x) => t(x.name)).join(listSep()) }));
+  if (!p) throw new Error(t('認不出是哪一家的信用卡帳單（支援：{issuers}）', { issuers: issuerNames().join(listSep()) }));
   const s = p.parse(clean);
   // Not every issuer prints the period: it starts the day after the previous closing date.
   if (!s.periodStart) s.periodStart = addDays(addMonths(s.closingDate, -1), 1);

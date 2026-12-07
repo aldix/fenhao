@@ -13,11 +13,15 @@ import { openingImportWarning } from '../opening.js';
 import type { DB } from '../db.js';
 import * as D from '../decimal.js';
 import { listBatches, readStaged, readStagedMeta, writeStagedMeta } from '../csv-import.js';
-import { autopayToJson, mappingKey, planAutopay, protectedBills, syncAutopay, type AutopayResult, type StoredAutopay } from '../autopay.js';
-import { PARSERS } from '../statements/index.js';
+import { autopayOffer, autopayToJson, mappingKey, planAutopay, protectedBills, syncAutopay, type AutopayOfferResult, type AutopayResult, type StoredAutopay } from '../autopay.js';
+import { issuerNames, PARSERS, unverifiedNote } from '../statements/index.js';
 import {
   statementStatus,
   cardAccounts,
+  confirmOnly,
+  confirmedCards,
+  namedCards,
+  unconfirmedCards,
   exportPdfs,
   MAX_STATEMENT_BYTES,
   planStatement,
@@ -69,11 +73,45 @@ function stagedAutopay(id: string): (AutopayView & StoredAutopay) | null {
 }
 
 /**
+ * The cards whose account this request names itself (`acct_<last4>`, a card
+ * account in the statement's currency) and the plan uses: `namedCards`.
+ */
+export function explicitCards(db: DB, plan: StatementPlan, req: URLSearchParams): Set<string> {
+  return namedCards(db, plan, accountsFromQuery(req));
+}
+
+/**
+ * The cards a new autopay may pay: named on the page (`named`, already checked to be a card
+ * account in the statement's currency) or remembered by a confirmed import and still an open
+ * card account in that currency (an account reclassified since is no card to pay).
+ */
+export function autopayConfirmed(db: DB, plan: StatementPlan, named: ReadonlySet<string>): Set<string> {
+  const isCard = db.prepare(`SELECT 1 FROM accounts WHERE id = ? AND asset_class = 'credit' AND currency = ? AND is_closed = 0`);
+  return new Set(
+    plan.cards
+      .filter((c) => c.accountId !== null && (named.has(c.last4) || (c.source === 'saved' && isCard.get(c.accountId, plan.statement.currency) !== undefined)))
+      .map((c) => c.last4),
+  );
+}
+
+/**
+ * Whether the autopay may follow this plan now. Every issuer's may on upload,
+ * on a commit and on 套用對應, except one whose parser asks for confirmation:
+ * its changes only on 套用對應, when that form names a card account for every
+ * card on the statement (`explicit`), never on upload or with the lines added.
+ */
+export function autopayMayChange(plan: StatementPlan, on: 'upload' | 'commit' | 'map', explicit: ReadonlySet<string> = new Set()): boolean {
+  if (!confirmOnly(plan)) return true;
+  return on === 'map' && plan.cards.length > 0 && plan.cards.every((c) => explicit.has(c.last4));
+}
+
+/**
  * Bring the autopay in line with the staged statement's plan, and remember
  * what was written with it, so its page can say what was done and a later
  * choice of other accounts can put it back.
  */
-export function syncStagedAutopay(db: DB, id: string, plan: StatementPlan): void {
+export function syncStagedAutopay(db: DB, id: string, plan: StatementPlan, on: 'upload' | 'commit' | 'map', explicit?: ReadonlySet<string>): void {
+  if (!autopayMayChange(plan, on, explicit)) return;
   const meta = readStagedMeta<{ autopay?: StoredAutopay }>(id);
   if (!meta) return;
   const r = db.transaction(() => syncAutopay(db, plan, meta.autopay ?? null))();
@@ -98,7 +136,7 @@ type AutopayView = {
 
 const dec = (v: Amount | undefined): D.Dec => (typeof v === 'bigint' ? v : D.parse(v ?? '0'));
 
-function autopayCard(r: AutopayView, due: D.Dec): string {
+function autopayCard(r: AutopayView, due: D.Dec, mapOnly = false, offer = ''): string {
   const name = (b: BillView) => ({ date: esc(b.date), from: esc(b.from), to: esc(b.to) });
   const recurring = `<a href="/recurring">${t('週期收支')}</a>`;
   const list = (bills: BillView[]) => bills.map((x) => `${esc(x.date)} ${esc(x.from)} → ${esc(x.to)} ${money(dec(x.amount))}`).join(listSep());
@@ -114,22 +152,28 @@ function autopayCard(r: AutopayView, due: D.Dec): string {
           if (c.action === 'skip')
             return r.applied
               ? t('{to} 這期欠 {amount}，不會扣款：已跳過 {date} 那期自扣（{from} → {to}）。', v)
-              : t('{to} 這期欠 {amount}，不會扣款：按「套用對應」或「新增勾選的明細」時會跳過 {date} 那期自扣（{from} → {to}）。', v);
+              : mapOnly
+                ? t('{to} 這期欠 {amount}，不會扣款：按「套用對應」時會跳過 {date} 那期自扣（{from} → {to}）；新增明細不會動自扣。', v)
+                : t('{to} 這期欠 {amount}，不會扣款：按「套用對應」或「新增勾選的明細」時會跳過 {date} 那期自扣（{from} → {to}）。', v);
           return r.applied
             ? t('已把 {date} 的自扣（{from} → {to}）從 {previous} 改成 {amount}。', v)
-            : t('按「套用對應」或「新增勾選的明細」時，會把 {date} 的自扣（{from} → {to}）從 {previous} 改成 {amount}。', v);
+            : mapOnly
+              ? t('按「套用對應」時，會把 {date} 的自扣（{from} → {to}）從 {previous} 改成 {amount}；新增明細不會動自扣。', v)
+              : t('按「套用對應」或「新增勾選的明細」時，會把 {date} 的自扣（{from} → {to}）從 {previous} 改成 {amount}。', v);
         })
         .map((x) => `<div>${x}</div>`)
         .join('');
       break;
     case 'unmapped':
-      body = t('卡片對應好、按「套用對應」或「新增勾選的明細」之後，自扣金額會跟著本期應繳更新。');
+      body = mapOnly
+        ? t('卡片對應好、按「套用對應」之後，自扣金額會跟著本期應繳更新；新增明細不會動自扣。')
+        : t('卡片對應好、按「套用對應」或「新增勾選的明細」之後，自扣金額會跟著本期應繳更新。');
       break;
     case 'unverified':
       body = `<span class="pos">${t('帳單合計對不上，自扣金額沒有自動更新：核對後到{recurring}手動改。', { recurring })}</span>`;
       break;
     case 'none':
-      body = `<span class="dim">${t('沒有轉入這張卡的週期收支（自扣），沒有要更新的。')}</span>`;
+      body = `<span class="dim">${t('沒有轉入這張卡的週期收支（自扣），沒有要更新的。')}</span>` + offer;
       break;
     case 'unsplit':
       body = `<span class="pos">${r.reason === 'warnings' ? t('每張卡各有一筆自扣（{list}），金額照帳單上各卡自己的明細分，但帳單有讀不進來的明細列（見「帳單本身」的 ⚠），分不準，沒有自動改：請到{recurring}照帳單改。', { list: list(r.bills ?? []), recurring }) : t('每張卡各有一筆自扣（{list}），金額照帳單上各卡自己的明細分：合計 {owed}，跟本期應繳 {due} 不一樣（上期沒有全額繳清，或有明細沒印卡號），沒有自動改：請到{recurring}照帳單改。', {
@@ -171,6 +215,42 @@ function autopayCard(r: AutopayView, due: D.Dec): string {
   if (r.kept?.length)
     body += `<div class="pos">${t('卡片改對應了別的帳戶，但先前寫入的自扣（{list}）之後又改過或過帳了，沒有改回：請到{recurring}確認。', { list: r.kept.map(label).join(listSep()), recurring })}</div>`;
   return card(t('自動扣款'), `<div>${body}</div>`, t('自扣的金額跟著帳單的本期應繳'));
+}
+
+/**
+ * The 建立自扣 form under 「沒有自扣」: a monthly transfer from a bank account
+ * into one of the statement's cards, from the due date, for what is owed
+ * (autopay.ts autopayOffer). `mapping` carries the cards' accounts named on
+ * this page, so the route reads the same plan.
+ */
+function autopayOfferHtml(r: AutopayOfferResult | null, sid: string, mapping: string): string {
+  if (!r) return '';
+  const recurring = `<a href="/recurring">${t('週期收支')}</a>`;
+  if (r.kind === 'unconfirmed')
+    return `<div style="margin-top:8px">${t('要建立自扣，先在「卡片對應的帳戶」選好每張卡的帳戶並按「套用對應」（或新增明細時一併記住）。')}</div>`;
+  if (r.kind === 'exists')
+    return `<div style="margin-top:8px">${t('不過已經有轉入這張卡的週期收支（{list}），它的金額不會跟著帳單自動更新，也不會再建一筆：請到{recurring}照帳單改。', {
+      list: r.bills.map((b) => `${esc(b.date)} ${esc(b.from)} → ${esc(b.to)}`).join(listSep()),
+      recurring,
+    })}</div>`;
+  if (r.kind === 'nodue') return `<div style="margin-top:8px">${t('帳單上沒有繳款截止日，要自扣請到{recurring}手動新增。', { recurring })}</div>`;
+  if (r.kind === 'paid') return `<div style="margin-top:8px">${t('這期已經轉入 {paid}，不用再扣；下期要自扣可到{recurring}新增。', { paid: money(r.paid), recurring })}</div>`;
+  const o = r.offer;
+  return `<form method="post" action="/import/statement/autopay" class="entry" style="margin-top:10px">
+      <input type="hidden" name="s" value="${esc(sid)}">${mapping}
+      <div class="entry-grid">
+        <label>${t('從（扣款帳戶）')}<select name="from" required><option value="">${t('（請選擇）')}</option>${o.payers
+          .map((p) => `<option value="${p.id}"${p.id === o.from ? ' selected' : ''}>${esc(p.name)}</option>`)
+          .join('')}</select></label>
+        <label>${t('繳到')}<select name="card">${o.cards.map((c) => `<option value="${c.accountId}">${esc(c.account)}</option>`).join('')}</select></label>
+      </div>
+      <div style="margin-top:10px"><button type="submit">${t('建立自扣')}</button>
+        <span class="dim tiny">${
+          o.paid > 0n
+            ? t('每月一次，第一期 {date}，金額 {amount}（本期應繳扣掉這期已轉入的 {paid}）；之後每份帳單會照本期應繳更新，可在{recurring}修改。', { date: esc(o.date), amount: money(o.amount), paid: money(o.paid), recurring })
+            : t('每月一次，第一期 {date}，金額 {amount}（本期應繳）；之後每份帳單會照本期應繳更新，可在{recurring}修改。', { date: esc(o.date), amount: money(o.amount), recurring })
+        }${o.cards.length > 1 ? ' ' + t('一筆自扣繳整張帳單。') : ''}</span></div>
+    </form>`;
 }
 
 /**
@@ -232,6 +312,8 @@ function messages(db: DB, q: URLSearchParams, back: string): string {
     );
   }
   if (q.get('undone')) out.push(`<div>${t('已撤銷第 {batch} 批，刪除 {n} 筆。', { batch: esc(q.get('undone')!), n: esc(q.get('removed') ?? '0') })}</div>`);
+  if (q.get('autopay'))
+    out.push(`<div>${t('已建立自扣：{date} 起每月一次，第一期 {amount}。可到<a href="/recurring">週期收支</a>修改或過帳。', { date: esc(q.get('autopayDate') ?? ''), amount: esc(q.get('autopayAmount') ?? '') })}</div>`);
   if (q.get('asserted')) out.push(`<div>${t('已記下這個餘額核對，之後在帳本健康度與 <code>npm run verify</code> 會持續檢查。')}</div>`);
   if (q.get('assertError')) out.push(`<div class="pos">${t('餘額核對沒有存：{error}', { error: esc(q.get('assertError')!) })}</div>`);
   return out.length ? note(out.join('')) : '';
@@ -256,7 +338,7 @@ function uploadCard(q: URLSearchParams): string {
     </form>` +
       note(
         `<div>${t('<b>密碼不會被存下來</b>：只用在這一次解密，PDF 讀完就刪。也可以把密碼放在 <code>$LEDGER_HOME/export/password</code>（或 <code>password</code> 開頭的檔，一家一個），留空時會依序試。')}</div>` +
-          `<div class="dim tiny">${t('支援：{issuers}。其他銀行的帳單可以用「CSV 交易明細」匯入，或照 docs/card-statements.md 加一個解析器。', { issuers: PARSERS.map((p) => esc(t(p.name))).join(listSep()) })}</div>`,
+          `<div class="dim tiny">${t('支援：{issuers}。其他銀行的帳單可以用「CSV 交易明細」匯入，或照 docs/card-statements.md 加一個解析器。', { issuers: issuerNames().map(esc).join(listSep()) })}</div>`,
       ),
     t('信用卡對帳單 PDF'),
   );
@@ -296,7 +378,7 @@ function lineCells(p: PlanLine): string[] {
 }
 
 /** The one-view status parameters `messages` reads. */
-const STATUS_PARAMS = ['error', 'done', 'n', 'undone', 'removed', 'asserted', 'assertError'];
+const STATUS_PARAMS = ['error', 'done', 'n', 'undone', 'removed', 'asserted', 'assertError', 'autopay', 'autopayDate', 'autopayAmount'];
 
 export function statementImportPage(db: DB, q: URLSearchParams): string {
   // Where the undo and assertion buttons return to: this statement and mapping,
@@ -321,8 +403,21 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
   const s = plan.statement;
   const sid = q.get('s')!;
   const staged = stagedAutopay(sid);
+  // Where accounts must be confirmed, the commit form carries only an account named on this page's
+  // URL (from 套用對應) or remembered by an earlier confirmed import: never the upload link's or a guess.
+  const named = explicitCards(db, plan, q);
+  const confirmedSet = confirmedCards(db, plan, named);
+  const confirmed = (c: StatementPlan['cards'][number]) => confirmedSet.has(c.last4);
+  const pending = plan.cards.filter((c) => !confirmed(c));
+  // A new autopay pays a card for good: only a card named on this page or remembered by a
+  // confirmed import, for every issuer (a guess or the upload link may be the wrong card).
+  const offerConfirmed = autopayConfirmed(db, plan, named);
+  const offerMapping = plan.cards
+    .filter((c) => c.accountId !== null && named.has(c.last4))
+    .map((c) => `<input type="hidden" name="acct_${esc(c.last4)}" value="${c.accountId}">`)
+    .join('');
   const mapping = plan.cards
-    .filter((c) => c.accountId !== null)
+    .filter((c) => c.accountId !== null && confirmed(c))
     .map((c) => `<input type="hidden" name="acct_${esc(c.last4)}" value="${c.accountId}">`)
     .join('');
 
@@ -330,6 +425,7 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
   const checks =
     plan.checks.map((c) => `<div>${c.ok ? '<span class="neg">✓</span>' : '<span class="pos">✗</span>'} ${t('{label}：帳單 {expected}，明細合計 {actual}', { label: esc(c.label), expected: money(c.expected), actual: money(c.actual) })}</div>`).join('') +
     s.warnings.map((w) => `<div class="pos">⚠ ${esc(w)}</div>`).join('') +
+    (unverifiedNote(s.issuer) ? `<div class="pos">⚠ ${esc(unverifiedNote(s.issuer)!)}</div>` : '') +
     (plan.totalsOk ? '' : `<div class="pos">${t('<b>明細加總跟帳單對不起來</b>：可能有一行沒讀到或讀錯，請逐筆核對，不要整批照單新增。')}</div>`);
 
   // Card -> account.
@@ -376,7 +472,8 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
             ['', '', '', '', 'r', 'r', '', ''],
           )}
           <datalist id="stmt-cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
-          <div style="margin-top:12px"><button type="submit" class="primary">${t('新增勾選的明細')}</button>
+          ${pending.length ? `<div class="pos" style="margin-top:12px">${t('預覽：末四碼 {cards} 的帳戶還沒確認。先在「卡片 → 帳戶」選好帳戶並按「套用對應」，才能新增明細。', { cards: pending.map((c) => esc(c.last4)).join(listSep()) })}</div>` : ''}
+          <div style="margin-top:12px"><button type="submit" class="primary"${pending.length ? ' disabled' : ''}>${t('新增勾選的明細')}</button>
             <span class="dim tiny">${t('寫入這張卡的帳戶（收付款人 = 帳單說明），整批可撤銷。繳款不會出現在這裡：繳款要從銀行帳戶記。')}</span></div>
         </form>`
       : `<p class="dim">${t('帳單上的每一筆帳上都有了。')}</p>`,
@@ -442,6 +539,8 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
   const b = plan.balance;
   if (b) {
     const acc = b.accountIds.length === 1 ? accounts.find((a) => a.id === b.accountIds[0]) : null;
+    // Saved as an assertion only when every card with lines is confirmed; before that the figures are a preview.
+    const assertConfirmed = unconfirmedCards(db, plan, named).length === 0;
     const explained =
       t('差額 {diff} = 帳單有帳本沒有 {missing} − 帳本有帳單沒有 {extra}', { diff: money(b.difference), missing: money(b.missingTotal), extra: money(b.extraTotal) }) +
       (b.mismatchTotal !== 0n ? t(' + 金額不符 {amount}', { amount: money(b.mismatchTotal) }) : '') +
@@ -464,7 +563,10 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
           `<div>${t('{note}；帳本把欠款記成負數，所以應有 {amount}。', { note: esc(noteText), amount: money(b.expected) })}</div><div>${explained}</div>` +
             (b.accountIds.length > 1 ? `<div class="dim tiny">${t('這份帳單對應到多個帳戶，上面是它們的合計，無法記成單一帳戶的餘額核對。')}</div>` : ''),
         ) +
-        (b.assertable && acc
+        (acc && !(b.assertable && assertConfirmed)
+          ? `<p class="dim tiny">${t('卡片帳戶還沒確認，這裡只是試算：先在「卡片 → 帳戶」選好帳戶並按「套用對應」，才能記成餘額核對。')}</p>`
+          : '') +
+        (b.assertable && acc && assertConfirmed
           ? `<form method="post" action="/assertion/save" class="entry" style="margin-top:12px" data-static-omit>
               <input type="hidden" name="back" value="${esc(self)}">
               <input type="hidden" name="accountId" value="${acc.id}">
@@ -485,7 +587,7 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
     `<p class="sub">${esc(file)} · ${t('期間 {from} → {to} · 繳款截止 {due} · 本期應繳 {amount}', { from: esc(s.periodStart), to: esc(s.closingDate), due: esc(s.dueDate ?? '—'), amount: money(s.closingBalance) })} · <a href="/import/statement">${t('讀另一份')}</a></p>` +
     messages(db, q, self) +
     card(t('帳單本身'), checks || `<p class="dim">${t('帳單沒有可核對的合計。')}</p>`, t('解析出來的明細跟帳單印的合計是否一致')) +
-    autopayCard(autopayView(db, staged, plan), s.closingBalance) +
+    autopayCard(autopayView(db, staged, plan), s.closingBalance, confirmOnly(plan), autopayOfferHtml(autopayOffer(db, plan, offerConfirmed), sid, offerMapping)) +
     card(t('卡片對應的帳戶'), mapForm) +
     (openingWarning ? note(esc(openingWarning)) : '') +
     addCard +

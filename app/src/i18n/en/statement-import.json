@@ -70,5 +70,6 @@
   "差額 = 帳單有帳本沒有 {missing} − 帳本有帳單沒有 {extra} + 金額不符 {mismatch}": "Difference = on statement not in ledger {missing} − in ledger not on statement {extra} + amounts that differ {mismatch}",
   "：完全由上面的清單解釋": ": fully explained by the lists above",
   " + 其他 {amount}（上期以前就沒對上的部分）": " + other {amount} (the part that did not match before the previous statement)",
-  "（這份帳單對應到多個帳戶，無法記成單一帳戶的餘額核對）": "(This statement maps to several accounts, so it cannot be one account's balance assertion)"
+  "（這份帳單對應到多個帳戶，無法記成單一帳戶的餘額核對）": "(This statement maps to several accounts, so it cannot be one account's balance assertion)",
+  "末四碼 {cards} 的帳戶還沒確認：先在「卡片 → 帳戶」選好帳戶並按「套用對應」，再新增明細。": "The account for the card ending {cards} is not confirmed yet: choose it under “Card → account” and press “Apply mapping” before adding lines."
 }

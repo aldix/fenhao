@@ -266,5 +266,7 @@
   "用法: tsx src/cli.ts <seed|refresh|export|import-json|backfill|networth|alloc|curve|perf|income|loans|bonds|backup|verify> [--verbose]": "Usage: tsx src/cli.ts <seed|refresh|export|import-json|backfill|networth|alloc|curve|perf|income|loans|bonds|backup|verify> [--verbose]",
   "{from} ～ {to}": "{from} – {to}",
   "range|期間": "Period",
-  "cli|保單": "Policy"
+  "cli|保單": "Policy",
+  "命令列請用 --account 末四碼=帳戶ID 指定每張卡的帳戶，或加 --dry-run 只看結果。": "On the command line, name each card's account with --account LAST4=ACCOUNT_ID, or add --dry-run to only see the result.",
+  "末四碼 {cards} 的帳戶還沒確認，整份帳單都不新增。": "The account for the card ending {cards} is not confirmed yet, so nothing on this statement is added."
 }

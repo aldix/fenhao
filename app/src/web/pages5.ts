@@ -6,7 +6,7 @@ import type { DB } from '../db.js';
 import * as D from '../decimal.js';
 import { structuredRisk, type NoteRisk } from '../risk.js';
 import { TAX_TABLE, taxEstimate, type TaxLine } from '../tax.js';
-import { PARSERS } from '../statements/index.js';
+import { issuerNames } from '../statements/index.js';
 import { listSinopacReports, planSinopac, readSinopacReport, sinopacSettlementAccount } from '../brokers.js';
 import { amountDrifts, possibleDuplicates } from '../anomalies.js';
 import { carry, loadCarrySeed } from '../carry.js';
@@ -307,7 +307,7 @@ export function taxPage(db: DB, q: URLSearchParams): string {
 /* ------------------------------------------------------------ 券商成交回報匯入 */
 
 /** The issuers' names are Taiwanese bank names (statements/*.ts); translated here for the hub page. */
-const STATEMENT_ISSUERS = (): string => PARSERS.map((p) => t(p.name)).join(listSep());
+const STATEMENT_ISSUERS = (): string => issuerNames().join(listSep());
 
 export function importPage(db: DB, q: URLSearchParams): string {
   const files = listSinopacReports();

@@ -27,7 +27,8 @@ happens. Importing a statement line by line would count all of that twice. So th
    one account.
 6. Set the card's autopay to what the statement says is owed (below). This is the one thing
    written without a press, on upload (or, for a card with no account yet, on 套用對應 or when
-   lines are added).
+   lines are added). Hua Nan is the exception: only 套用對應 with every card's account named changes it (see
+   [Hua Nan Bank](#hua-nan-bank)).
 
 ```bash
 npm run statement -- statement.pdf --dry-run            # print the three lists and the balance
@@ -49,9 +50,95 @@ Without `--dry-run` the CLI adds the lines that are ticked by default.
 | 永豐 SinoPac | `sinopac.ts` | Both the e-mail statement and the downloaded one; month/day dates; `3- 1 期` instalments with the unbilled principal; 消費轉分期; rewards paid into a bank account as zero-amount lines. |
 | 國泰世華 Cathay United | `cathay.ts` | Header labels do not extract; the dates and the TWD summary row do. |
 | 台北富邦 Taipei Fubon | `fubon.ts` | Closing/due dates and the seven-number summary row under their labels; ROC dates with the year; one `…末４碼NNNN` header per card, no per-card subtotal. Built from one statement with TWD purchases only: payment, refund and foreign-currency lines are read by the same column rule, unconfirmed against a real statement. A dated detail row the rule cannot read, or a currency without a foreign amount, is a warning, since two offsetting misses would still pass the net totals check. |
+| 華南銀行 Hua Nan (HNCB) | `hncb.ts` | Checked against one real e-statement (one card, TWD purchases, a zero-amount notice); payments, refunds, several cards and a page break are read by the same rules but unconfirmed. Foreign-currency and instalment lines are refused. Refuses instead of warning; see [Hua Nan Bank](#hua-nan-bank). |
 
 Bank account statements, Hong Kong cards and other issuers are not parsed: use the CSV
 import, the JSON reconcile ([card-reconciliation.md](card-reconciliation.md)), or add a parser.
+
+## Hua Nan Bank
+
+`hncb.ts` was checked against one real e-statement (one card, TWD purchases and one
+zero-amount notice line), read on a scratch ledger only. The fixture (`hncbFixture` in `app/scripts/statement-fixtures.ts`)
+reproduces that layout with invented figures.
+
+**Detection** needs the bank's name (華南銀行 / 華南商業銀行, printed on the payment slip and
+in the notices) and the card statement's own structure: the title 「NNN年 MM 月份信用卡電子帳單」,
+the summary labels 「上期應繳總額 - 繳款金額 - 調整/退貨金額 + 本期新增款項 = 本期應繳總額」
+and the detail header 「交易日 入帳日 交易摘要」. Another issuer's statement that names a Hua
+Nan account as its autopay source, or a Hua Nan deposit statement, is not taken.
+
+**The layout:** the closing and due dates are the first two ROC dates in the row under
+「帳單結帳日 繳款截止日 信用額度 …」; the summary is six numbers (previous, payments,
+adjustments/refunds, new charges, amount due, minimum due; the second and third printed
+positive and subtracted); the detail table under 「交易日 入帳日 交易摘要 新臺幣金額
+交易國家或地區 外幣折算日 幣別 外幣金額」 starts with a 「上期應繳總額：」 row, then for each card
+a header 「<card name> ： NNNN********NNNN」 (the last four digits identify the card), rows
+`date date description amount [country]` with ROC dates, and 「＊＊＊消費小計＊＊＊ amount」;
+the table ends at 「本期應繳總額： amount」. A zero-amount row (such as an annual-fee waiver
+notice) is information and is not recorded.
+
+**Not in the sample, read by the same rules and checked by the totals only:** payment rows
+(assumed to be dated rows with a negative amount, matched and never written), refunds
+(a leading minus), several cards, a detail table continuing on the next page.
+**Refused until a real statement shows them:** foreign-currency rows (anything after the
+country column), instalments and 消費轉分期.
+
+**Refused, not warned.** Unlike the other parsers, this one throws, so a refused statement
+is never staged: no entries, no autopay change and no balance assertion, on the page and in
+the CLI. It refuses on: missing dates, summary row or detail header; a statement month that
+is not the closing date's; a summary row that does not add up by itself (previous − payments
+− adjustments + new = due); charges that do not add up to 本期新增款項, or credits to
+調整/退貨金額 (checked apart, so a charge and a credit misread by the same amount cannot cancel
+out); a posting date more than 40 days before or 10 days after the closing date, or before the
+transaction date (an old purchase posted this period is fine); a 「上期應繳總額：」 or closing 「本期應繳總額：」 row that differs from
+the summary, or a missing closing row (details cut short); payment rows that do not add up
+to 繳款金額, lines that do not add up to due − previous, a card's lines that differ from its
+消費小計; any row that starts like a dated row, or ends in an amount, and is not recognised
+(so two offsetting unread rows cannot pass); a date outside the year before the closing
+date; a refund or payment worded as such with a positive amount; a charge outside every card
+block; one last-four printed on two differently named cards; a card without its subtotal or
+with lines after it. The message names the line number of the extracted text, never the row.
+
+**Card accounts must be confirmed.** Other issuers' uploads set the card's autopay at once,
+adding lines does too, and a guessed account is used and remembered (above). For Hua Nan
+(the parser's `autopayOnConfirm`) an account counts only when the request itself names it as a
+card account in the statement's currency: chosen in 卡片 → 帳戶 and sent with 套用對應 (on the
+command line, `--account LAST4=ID` or `--account ID`), or remembered from an earlier confirmed
+import and still pointing at such an account. The account the upload link brings and a guessed
+one are preselected but not confirmed. Until every card of the ticked lines is confirmed, the
+page is a preview: the 新增勾選的明細 button is disabled, and the balance card shows its figures
+but no button to save them as a balance assertion. The check itself is in `commitStatement`, so
+the web commit and `npm run statement` share it: a commit sent anyway, or a CLI run without
+`--account`, is refused with nothing written, no batch and no mapping remembered, and only
+confirmed cards' mappings are ever remembered. The CLI takes the whole statement or nothing:
+while any card with lines (not payments, not zero) is unconfirmed it adds nothing, names the
+card and exits 1, so a statement is never reported as imported with one card skipped
+(`--dry-run` previews and names the card). The balance card offers to save the statement's
+balance only when every card with lines is confirmed and they all map to one account (for every
+issuer, the whole statement's balance is no single account's while a card with lines is
+unmapped). 套用對應 is the one step that changes the
+autopay, and only when it names an account for every card on the statement; 「未對應」 names
+none, so the autopay stays. Adding lines never changes it.
+
+**Known limits:** the items above that the sample did not show; the minimum due is read but
+unchecked; scanned (image) statements are not read.
+
+**Verified:** `npm test` on the synthetic fixture (every line, page breaks at every position,
+each refusal above including a charge and a credit misread by the same amount, every form
+posted as the page renders it: from the card page's upload link, the commit refused and
+套用對應 with 「未對應」 leaving the autopay; a guessed account (2 of 4 lines) refused and not
+remembered; 套用對應 confirming it sets the autopay, then the lines add and the mapping is
+remembered without touching the autopay; a remembered account adds the next statement's lines;
+套用對應 naming one of two cards changes nothing; the balance-assertion form absent until the
+account is confirmed and saving after; the CLI refusing the guess and a non-card `--account`,
+`--dry-run` writing nothing, `--account 0601=<card>` adding, re-running 0 and undoing; an
+unguessable card and one of two cards named refused with nothing written, `--dry-run` naming the
+card; one of two cards confirmed offering no balance assertion, both confirmed to one account
+offering it; the web flow and the CLI with a refused statement leaving the ledger
+unchanged, commit, a second run adding nothing, undo byte for byte). The real statement, on a
+scratch ledger: 2 lines, 1 card, both totals checks passed, no warnings; CLI and web each added
+the 1 missing line, a second run added 0, undo restored the ledger byte for byte; re-read after
+the charge/credit and posting-date checks were added, still 2 lines and both checks passing.
 
 ## Matching rules
 
@@ -106,8 +193,9 @@ another currency with no rate into the bank's is not counted at the wrong size: 
 MCP cash forecast say that account's forecast is incomplete.
 
 
-- autopays into one card only: that one takes 本期應繳, less what scheduled payments already
-  credited to the printed cards in the period. A card that a scheduled payment reached this
+- autopays into one card only: that one takes 本期應繳, less what payments already credited
+  to the printed cards in the period -- scheduled postings and transfers from a bank account
+  entered by hand alike, so what was paid is never asked for again. A card that a scheduled payment reached this
   period counts as paid on its own, even when that schedule has since been edited to pay
   another card, and so does a finished schedule that posted in the period, wherever the
   posting went: next month's destination does not turn this month's per-card payments into
@@ -119,7 +207,7 @@ MCP cash forecast say that account's forecast is incomplete.
   it could not read may belong to any card, and two such rows can offset across cards with the
   totals still adding up).
 
-  Each card's share is reduced by what scheduled payments posted in the period actually
+  Each card's share is reduced by what payments in the period (scheduled or by hand) actually
   credited to that card, and its due occurrence takes only the rest, so paid plus scheduled
   never exceeds the share. Credits are read from the posted rows by where each one went, not
   from the schedules as they are now: a schedule edited since keeps what it paid, a final
@@ -155,6 +243,25 @@ app's (`origin = 'app'`, uid kept) when the autopay changes it, and `import-ledg
 and its template from then on, so importing again cannot put the old amount or the skipped
 occurrence back; deleting it records its uid in `deleted_imports` like any imported bill. Code: `app/src/autopay.ts`.
 
+**Creating one.** When no 週期收支 pays any card on the statement, the 自動扣款 card offers
+建立自扣: one monthly transfer from a bank account into one of the statement's cards, first due
+on the statement's due date, for 本期應繳 less what was already transferred into those cards
+between the closing date and a week past the due date (a payment made by hand is not paid
+twice; paid in full, nothing is offered). The bank account defaults to the one that last paid
+these cards, or another card of the same issuer; card accounts are never offered. One schedule
+pays the whole statement, so later statements update it through the one-card rule above. It is
+offered and accepted only when every card's account is confirmed -- named on the page (套用對應)
+or remembered by a confirmed import, for every issuer -- never for a guess or the account an
+upload link brought: a schedule pays a card every month, and the wrong card would be paid for
+good. A remembered account counts only while it is still an open card account in the
+statement's currency. A schedule the updater cannot use -- funded from an account in another
+currency -- still pays the card: nothing is offered then, and the page names it. Totals that do
+not add up, or no due date printed, offer nothing. The schedule is marked automatic (the bank
+debits it). Because the updater nets payments by hand too, reading the same statement again keeps
+the rest the schedule was created for. The route checks all of it again, so a stale page cannot
+create a second schedule. Code: `autopayOffer` and
+`createAutopay` in `app/src/autopay.ts`, route `/import/statement/autopay`.
+
 ## Card → account
 
 Each card on a statement (issuer + last four digits as printed) is mapped to a card account:
@@ -186,7 +293,8 @@ when lines are added and restored by undo.
    and the lines with their kind (`classify()` in `text.ts` covers the common wording) and,
    for instalments, the original amount or the unbilled principal when printed. Helpers for
    ROC dates, month/day dates and amounts are in `text.ts`.
-3. Add it to `PARSERS` in `statements/index.ts`.
+3. Add it to `PARSERS` in `statements/index.ts`. A parser not yet checked against a real
+   statement sets `unverified: true`: the issuer lists and the preview then say so.
 4. Add a synthetic statement in the same layout to `app/scripts/statement-fixtures.ts`
    (invented merchants, amounts and card numbers; totals computed from the lines), run
    `npx tsx scripts/statement-fixtures.ts`, and `npm test`: every parser needs a fixture

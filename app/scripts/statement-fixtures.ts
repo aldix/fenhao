@@ -436,6 +436,94 @@ export function fubonFixture(): string {
 }
 
 // ---------------------------------------------------------------------------
+// 華南銀行: the layout of a real e-statement (one card, TWD purchases and a
+// zero-amount notice), with invented figures. Payment and refund rows, a second
+// card and the page break are not in that statement: they follow the same
+// column rules (statements/hncb.ts says so too). Card numbers print masked,
+// first four and last four.
+
+export const HNCB_MODEL: Model = {
+  closing: '2031-01-20',
+  due: '2031-02-07',
+  start: '2030-12-21',
+  prev: 7350,
+  minimum: 1000,
+  cards: [
+    { last4: '0601', label: '範例現金回饋卡' },
+    { last4: '0602', label: '範例鈦金卡' },
+  ],
+  lines: [
+    { date: '2031-01-06', post: '2031-01-06', desc: '轉帳繳款－謝謝', amount: -7350 },
+    { date: '2030-12-22', post: '2030-12-22', desc: '範例通知：本卡已達年費減免條件', amount: 0, card: '0601' },
+    { date: '2030-12-24', post: '2030-12-26', desc: '範例＊小吃店－範例路', amount: 180, card: '0601' },
+    { date: '2030-12-30', post: '2031-01-02', desc: 'EXAMPLE 超市 台北', amount: 1280, card: '0601' },
+    { date: '2031-01-05', post: '2031-01-07', desc: '退款 EXAMPLE 超市 台北', amount: -280, card: '0601' },
+    { date: '2031-01-12', post: '2031-01-14', desc: 'EXAMPLE 書店', amount: 450, card: '0601' },
+    { date: '2031-01-03', post: '2031-01-05', desc: '範例加油站', amount: 1150, card: '0602' },
+  ],
+};
+
+/** Render a statement in the Hua Nan layout; `pageBreakAfter` puts a page break after that many detail rows. */
+export function hncbStatement(m: Model, pageBreakAfter = 4): string {
+  const t = total(m);
+  const paid = -m.lines.filter((l) => !l.card).reduce((a, l) => a + l.amount, 0);
+  const refunds = -m.lines.filter((l) => l.card && l.amount < 0).reduce((a, l) => a + l.amount, 0);
+  const added = m.lines.filter((l) => l.card && l.amount > 0).reduce((a, l) => a + l.amount, 0);
+  const title = (k: number, of: number) => `${y(m.closing) - 1911}年 ${mo(m.closing)} 月份信用卡電子帳單${lpad(`第 ${k} 頁共 ${of}頁`, 100)}`;
+  const headRow = '     交易日                    入帳日                                               交易摘要                                                     新臺幣金額                         交易國家或地區 外幣折算日                                     幣別               外幣金額';
+  const rule = '-'.repeat(120);
+  const out = [
+    title(1, 3),
+    '',
+    '   範例銀行提醒                                                                                 客服專線:00-00000000',
+    '',
+    '     帳單結帳日                             繳款截止日                                信用額度                          國內預借現金額度                               國外預借現金額度                                循環信用利率                               利率適用期限',
+    `      ${roc(m.closing)}                          ${roc(m.due)}                           100,000                                      0                                     0                               15.00%                               ${y(m.closing) - 1911}/12`,
+    '',
+    '   上期應繳總額                               - 繳款金額                        - 調整/退貨金額                             + 本期新增款項                               = 本期應繳總額                                                               本期最低應繳金額',
+    `${lpad(n(m.prev), 16)}${lpad(n(paid), 34)}${lpad(n(refunds), 35)}${lpad(n(added), 36)}${lpad(n(t), 39)}${lpad(n(m.minimum), 73)}`,
+    '',
+    headRow,
+    '',
+    `${lpad(roc(m.closing), 36)}          上期應繳總額：${lpad(n(m.prev), 100)}`,
+    rule,
+  ];
+  let rows = 0;
+  let pages = 1;
+  const row = (l: FLine) => {
+    out.push(`    ${roc(l.date)}              ${roc(l.post)}          ${pad(l.desc, 60)}${lpad(n(l.amount), 34)}${l.amount ? '             TW' : ''}`);
+    if (++rows === pageBreakAfter) {
+      out.push(`\f${title(++pages, 3)}`, '', headRow, '');
+      return true;
+    }
+    return false;
+  };
+  for (const l of m.lines.filter((x) => !x.card)) row(l);
+  for (const c of m.cards) {
+    const head = `${' '.repeat(46)}${c.label}                            ： 5000********${c.last4}`;
+    out.push('', head);
+    for (const l of m.lines.filter((x) => x.card === c.last4)) if (row(l)) out.push(head);
+    const sub = m.lines.filter((x) => x.card === c.last4).reduce((a, l) => a + l.amount, 0);
+    out.push(`${' '.repeat(75)}＊＊＊消費小計＊＊＊${lpad(n(sub), 80)}`, rule);
+  }
+  out.push(
+    '',
+    `${' '.repeat(46)}本期應繳總額：${lpad(n(t), 98)}`,
+    `${' '.repeat(118)}結        束`,
+    '◆範例提醒：本帳單內容皆為虛構。',
+    `\f${title(pages + 1, 3)}`,
+    '',
+    '戶名：華南商業銀行股份有限公司             持卡人姓名： 範○人',
+    `${lpad('繳交本期應繳總額 NT$ ' + n(t), 90)}`,
+  );
+  return out.join('\n') + '\n';
+}
+
+export function hncbFixture(): string {
+  return hncbStatement(HNCB_MODEL);
+}
+
+// ---------------------------------------------------------------------------
 // The matching scenario (永豐 e-mail layout, two cards), reconciled in
 // check.ts against a ledger built for it; see `statementMatching` there.
 
@@ -505,6 +593,7 @@ export const FIXTURE_FILES: Record<string, () => string> = {
   'sinopac-app.txt': sinopacAppFixture,
   'cathay.txt': cathayFixture,
   'fubon.txt': fubonFixture,
+  'hncb.txt': hncbFixture,
   'scenario.txt': scenarioFixture,
 };
 

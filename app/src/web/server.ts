@@ -108,7 +108,9 @@ import {
 import { jobBanner, jobState, lastRefreshLabel, startRefresh } from './jobs.js';
 import { blockNetworkIfOffline } from '../offline.js';
 import { csvImportPage } from './csv-page.js';
-import { loadPlan, statementImportPage, syncStagedAutopay } from './statement-page.js';
+import { autopayConfirmed, explicitCards, loadPlan, statementImportPage, syncStagedAutopay } from './statement-page.js';
+import { createAutopay } from '../autopay.js';
+import * as D from '../decimal.js';
 import type { ParsedStatement } from '../statements/types.js';
 import {
   commitStatement,
@@ -609,13 +611,16 @@ async function handlePost(
         const v = form.get(`cat_${i}`);
         if (v !== null) categories.set(i, v);
       }
-      const r = commitStatement(db, loaded.plan, { take, categories, fileName: loaded.file });
+      // An issuer whose accounts must be confirmed: commitStatement writes nothing, and remembers
+      // no mapping, for a card whose account this form does not name or a confirmed import remembered.
+      const r = commitStatement(db, loaded.plan, { take, categories, fileName: loaded.file, named: explicitCards(db, loaded.plan, form) });
       if (!r.ok) q.set('error', r.error ?? t('新增失敗'));
       else {
         q.set('done', String(r.batchId));
         q.set('n', String(r.written));
-        // The commit names every card's account: the autopay follows it, whatever the upload chose.
-        syncStagedAutopay(db, q.get('s') ?? '', loaded.plan);
+        // The commit names every card's account: the autopay follows it, whatever the upload chose
+        // (not for an issuer whose autopay waits for 套用對應 alone).
+        syncStagedAutopay(db, q.get('s') ?? '', loaded.plan, 'commit');
       }
       return redirect(res, `/import/statement?${q.toString()}`);
     }
@@ -625,7 +630,25 @@ async function handlePost(
       for (const [k, v] of form) if (/^acct_(\d{4}|\*)$/.test(k) && /^\d+$/.test(v)) q.set(k, v);
       const loaded = loadPlan(db, q);
       if ('error' in loaded) return redirect(res, `/import/statement?error=${encodeURIComponent(loaded.error)}`);
-      syncStagedAutopay(db, q.get('s') ?? '', loaded.plan);
+      // An empty 「未對應」 names no account: for an issuer that asks for confirmation, the autopay
+      // then stays as it is, whatever account the upload link or a guess would give.
+      syncStagedAutopay(db, q.get('s') ?? '', loaded.plan, 'map', explicitCards(db, loaded.plan, form));
+      return redirect(res, `/import/statement?${q.toString()}`);
+    }
+    if (path === '/import/statement/autopay') {
+      // A new autopay for a statement whose cards have none (autopay.ts createAutopay).
+      const q = new URLSearchParams({ s: form.get('s') ?? '' });
+      for (const [k, v] of form) if (/^acct_(\d{4}|\*)$/.test(k) && /^\d+$/.test(v)) q.set(k, v);
+      const loaded = loadPlan(db, q);
+      if ('error' in loaded) return redirect(res, `/import/statement?error=${encodeURIComponent(loaded.error)}`);
+      const confirmed = autopayConfirmed(db, loaded.plan, explicitCards(db, loaded.plan, form));
+      const r = createAutopay(db, loaded.plan, confirmed, { card: Number(form.get('card') ?? 0), from: Number(form.get('from') ?? 0) });
+      if (!r.ok) q.set('error', r.error);
+      else {
+        q.set('autopay', String(r.id));
+        q.set('autopayDate', r.date);
+        q.set('autopayAmount', D.toString(r.amount, 0));
+      }
       return redirect(res, `/import/statement?${q.toString()}`);
     }
     if (path === '/import/statement/undo') {
@@ -883,10 +906,11 @@ async function handleStatementUpload(req: import('node:http').IncomingMessage, r
     if (/成交回報/.test(name)) return back(t('這是券商的成交回報，不是信用卡帳單：請到「匯入」頁的永豐金證券區塊上傳'), account); // i18n-ignore: broker file name
     return back(t('讀不了這份帳單：{msg}', { msg: e instanceof Error ? e.message : String(e) }), account);
   }
-  // The autopay takes the amount due now, with nothing to press (cards without an account wait for the commit).
+  // The autopay takes the amount due now, with nothing to press (cards without an account wait for
+  // the commit), unless the issuer's parser asks for the accounts to be confirmed first.
   const db = open();
   try {
-    syncStagedAutopay(db, staged, planStatement(db, parsed, { prefer }));
+    syncStagedAutopay(db, staged, planStatement(db, parsed, { prefer }), 'upload');
   } finally {
     db.close();
   }

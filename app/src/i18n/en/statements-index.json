@@ -1,5 +1,7 @@
 {
   "認不出是哪一家的信用卡帳單（支援：{issuers}）": "Cannot tell which issuer this card statement is from (supported: {issuers})",
   "明細合計 = 本期應繳 − 上期應繳": "Lines total = amount due − previous amount due",
-  "卡號末四碼 {last4} 小計": "Subtotal of card ending {last4}"
+  "卡號末四碼 {last4} 小計": "Subtotal of card ending {last4}",
+  "（版面未經真實帳單驗證）": " (layout not verified against a real statement)",
+  "這家的帳單版面還沒用真實帳單驗證過：只在測試帳本試，先別匯入正式帳本。": "This issuer's statement layout has not been verified against a real statement yet: try it on a test ledger only, not on your real ledger."
 }

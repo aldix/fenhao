@@ -750,7 +750,22 @@ async function main(): Promise<void> {
       try {
         const plan = S.planStatement(db, statement, { accounts, slack: flagValue(rest, '--slack') ? Number(flagValue(rest, '--slack')) : undefined });
         console.log(S.formatPlan(plan));
-        if (rest.includes('--dry-run')) break;
+        // An issuer that asks for confirmation: the whole statement or nothing. Every card with lines
+        // needs an account named with --account (a card account) or remembered by a confirmed import.
+        const named = S.namedCards(db, plan, accounts);
+        const pending = S.unconfirmedCards(db, plan, named);
+        const pendingText = pending.length
+          ? t('末四碼 {cards} 的帳戶還沒確認，整份帳單都不新增。', { cards: pending.join(listSep()) }) + '\n' + t('命令列請用 --account 末四碼=帳戶ID 指定每張卡的帳戶，或加 --dry-run 只看結果。')
+          : '';
+        if (rest.includes('--dry-run')) {
+          if (pendingText) console.log('\n' + pendingText);
+          break;
+        }
+        if (pendingText) {
+          console.error('\n✗ ' + pendingText);
+          process.exitCode = 1;
+          break;
+        }
         const take = plan.lines.filter((p) => p.proposal?.ticked && p.accountId !== null).map((p) => p.line.index);
         if (!take.length) {
           console.log('\n' + t('沒有要新增的明細。'));
@@ -761,7 +776,7 @@ async function main(): Promise<void> {
           process.exitCode = 1;
           break;
         }
-        const r = S.commitStatement(db, plan, { take, fileName: basename(file) });
+        const r = S.commitStatement(db, plan, { take, fileName: basename(file), named });
         if (!r.ok) {
           console.error(`\n✗ ${r.error}`);
           process.exitCode = 1;

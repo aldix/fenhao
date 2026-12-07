@@ -574,7 +574,7 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
   const T = await import('../src/statements/text.js');
   const S = await import('../src/statement-import.js');
   const F = await import('./statement-fixtures.js');
-  const { addEntry } = await import('../src/entry.js');
+  const { addEntry, deleteEntry } = await import('../src/entry.js');
   const { saveAccount } = await import('../src/accounts.js');
   const { saveInstalment } = await import('../src/cards.js');
   const { saveAssertion, checkAssertions } = await import('../src/assertions.js');
@@ -605,7 +605,7 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
   if (!threw) fail('an unknown text was parsed as a statement');
 
   // Every issuer's fixture: generator = file, detected, totals hold.
-  const issuers: Record<string, string> = { 'ctbc.txt': 'ctbc', 'taishin.txt': 'taishin', 'dbs.txt': 'dbs', 'sinopac.txt': 'sinopac', 'sinopac-app.txt': 'sinopac', 'cathay.txt': 'cathay', 'fubon.txt': 'fubon', 'scenario.txt': 'sinopac' };
+  const issuers: Record<string, string> = { 'ctbc.txt': 'ctbc', 'taishin.txt': 'taishin', 'dbs.txt': 'dbs', 'sinopac.txt': 'sinopac', 'sinopac-app.txt': 'sinopac', 'cathay.txt': 'cathay', 'fubon.txt': 'fubon', 'hncb.txt': 'hncb', 'scenario.txt': 'sinopac' };
   for (const [name, make] of Object.entries(F.FIXTURE_FILES)) {
     const path = join(F.STATEMENT_FIXTURES, name);
     const text = make();
@@ -637,6 +637,78 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
   const fubonRefund = ST.parseStatementText(refund);
   const usd = fubonRefund.lines.find((l) => l.description === 'EXAMPLE STORE REFUND');
   eq('Fubon signed foreign refund', [usd?.kind, usd ? D.toString(usd.amount, 0) : null, usd?.foreign, fubonRefund.warnings, ST.checkTotals(fubonRefund).every((c) => c.ok)], ['refund', '-650', { currency: 'USD', amount: '-20.00' }, [], true]);
+
+  // Hua Nan (the layout of a real statement, invented figures): every line as modelled,
+  // across a page break with the header repeated and a card block continued, cross-year dates.
+  {
+    const want = F.HNCB_MODEL.lines.map((l) => [l.card ?? null, l.date, l.post, T.normalize(l.desc), String(l.amount), null]);
+    const got = (text: string) => ST.parseStatementText(text).lines.map((l) => [l.cardLast4, l.date, l.postDate, l.description, D.toString(l.amount, 0), l.foreign]);
+    eq('HNCB lines', got(F.hncbFixture()), want);
+    for (let k = 1; k <= F.HNCB_MODEL.lines.length + 1; k++) eq(`HNCB page break after ${k} rows`, got(F.hncbStatement(F.HNCB_MODEL, k)), want);
+    const h = ST.parseStatementText(F.hncbFixture());
+    eq('HNCB statement', [h.closingDate, h.dueDate, h.periodStart, D.toString(h.previousBalance!, 0), D.toString(h.closingBalance, 0), D.toString(h.minimumDue!, 0), h.cards.map((c) => [c.last4, c.label, D.toString(c.subtotal!, 0)])], ['2031-01-20', '2031-02-07', '2030-12-21', '7350', '2780', '1000', [['0601', '範例現金回饋卡', '1630'], ['0602', '範例鈦金卡', '1150']]]);
+    eq('HNCB kinds', h.lines.map((l) => l.kind), ['payment', 'adjustment', 'purchase', 'purchase', 'refund', 'purchase', 'purchase']);
+    // Detection needs the bank and the card statement's own structure: another issuer naming
+    // a Hua Nan autopay account stays that issuer's, a Hua Nan deposit statement is nobody's.
+    eq('HNCB autopay account on a Fubon statement', ST.parseStatementText(F.fubonFixture().replace('自動扣繳帳號', '自動扣繳帳號(華南銀行)')).issuer, 'fubon');
+    eq('HNCB detect', [ST.detectIssuer('華南商業銀行 存款對帳單 本期應繳總額 交易日 入帳日 交易摘要')?.id ?? null, ST.detectIssuer('華南銀行')?.id ?? null, ST.detectIssuer(F.hncbFixture())?.id], [null, null, 'hncb']);
+    // A parser marked unverified says so in the issuer list and the preview; Hua Nan no longer is.
+    ST.PARSERS.push({ id: 'unverified-test', name: '測試銀行', unverified: true, detect: () => false, parse: () => { throw new Error('unused'); } });
+    try {
+      eq('unverified parser marked', [ST.issuerNames().at(-1)!.includes('未經真實帳單驗證'), ST.unverifiedNote('unverified-test') !== null, ST.unverifiedNote('hncb'), ST.issuerNames().some((x) => x.startsWith('華南銀行（'))], [true, true, null, false]);
+    } finally {
+      ST.PARSERS.pop();
+    }
+    // Every incomplete or ambiguous statement is refused, never read with a warning.
+    const M = F.HNCB_MODEL;
+    const variant = (lines: typeof M.lines, cards = M.cards) => F.hncbStatement({ ...M, lines, cards });
+    const base = F.hncbFixture();
+    const rowsOf = base.split('\n');
+    const editRow = (find: RegExp, edit: (r: string) => string) => rowsOf.map((r) => (find.test(r) ? edit(r) : r)).join('\n');
+    const sumAt = rowsOf.findIndex((r) => /本期最低應繳金額/.test(r)) + 1;
+    const editSummary = (edit: (r: string) => string) => rowsOf.map((r, i) => (i === sumAt ? edit(r) : r)).join('\n');
+    const insertRows = (rows: string[]) => base.replace(/^(\s*＊＊＊消費小計＊＊＊\s+1,630)$/m, `${rows.join('\n')}\n$1`);
+    const row = (a: string, b: string, desc: string, amt: string, tail = 'TW') => `    ${a}              ${b}          ${desc.padEnd(60)}${amt.padStart(34)}             ${tail}`;
+    const refusals: Array<[string, string, RegExp]> = [
+      ['summary row missing', editSummary(() => ''), /應繳總額列不是六個金額/],
+      ['summary row inconsistent', editSummary((r) => r.replace(/2,780(\s+1,000\s*)$/, '2,980$1')), /自己對不起來/],
+      ['a line misread (subtotal disagrees)', base.replace(/(EXAMPLE 書店\s+)450/, '$1540'), /對不起來/],
+      ['offsetting rows with unpadded dates', insertRows([row('120/1/10', '120/1/11', 'EXAMPLE 退貨重刷', '-200'), row('120/1/10', '120/1/11', 'EXAMPLE 退貨重刷', '200')]), /第 \d+ 行看起來是交易明細/],
+      ['year-less dates', insertRows([row('01/10', '01/11', 'EXAMPLE 商店', '200')]), /第 \d+ 行看起來是交易明細/],
+      ['amount with a trailing minus', insertRows([row('120/01/10', '120/01/11', 'EXAMPLE 商店', '200-')]), /讀不到新臺幣金額/],
+      ['an unknown row with an amount', insertRows(['                    ＊＊＊其他小計＊＊＊                 200']), /有金額，但不是認得的列/],
+      ['a foreign-currency row', insertRows([row('120/01/10', '120/01/11', 'EXAMPLE STREAMING', '330', 'US   120/01/12   USD   10.49')]), /外幣明細/],
+      ['a date outside the period', variant([...M.lines, { date: '2029-12-01', post: '2029-12-02', desc: 'EXAMPLE OLD', amount: 10, card: '0601' }]), /不在這期帳單的範圍/],
+      ['a refund printed as a charge', variant(M.lines.map((l) => (l.desc.startsWith('退款') ? { ...l, amount: 280 } : l))), /看起來是退款/],
+      ['a payment printed as a charge', variant(M.lines.map((l) => (l.card ? l : { ...l, amount: 7350 }))), /看起來是繳款/],
+      ['a charge outside every card', variant([...M.lines, { date: '2031-01-10', post: '2031-01-11', desc: 'EXAMPLE 商店', amount: 100 }]), /不在任何一張卡/],
+      ['one last4 on two cards', variant(M.lines.map((l) => (l.card === '0602' ? { ...l, card: '0601' } : l)), [M.cards[0]!, { last4: '0601', label: '另一張卡' }]), /分不出是哪一張/],
+      ['a card without its subtotal', base.replace(/^\s*＊＊＊消費小計＊＊＊\s+1,150$/m, ''), /沒有小計/],
+      ['an instalment line', variant([...M.lines, { date: '2030-12-02', post: '2031-01-11', desc: '分期 第2/6期 EXAMPLE TV', amount: 1000, card: '0602' }]), /分期明細還不支援/],
+      ['a charge and a credit both read 100 too high', base.replace(/(EXAMPLE 超市 台北\s+)1,280/, '$11,380').replace(/(退款 EXAMPLE 超市 台北\s+)-280/, '$1-380'), /本期新增款項對不起來/],
+      ['a posting date before the transaction date', variant([...M.lines, { date: '2031-01-15', post: '2031-01-04', desc: 'EXAMPLE 早入帳', amount: 10, card: '0601' }]), /入帳日 2031-01-04 早於交易日 2031-01-15/],
+      ['a posting date outside the period', variant([...M.lines, { date: '2030-10-10', post: '2030-10-12', desc: 'EXAMPLE 舊入帳', amount: 10, card: '0601' }]), /入帳日 2030-10-12 不在這期帳單的範圍/],
+      ['an unknown detail header', base.replace(/新臺幣金額/g, '金額'), /找不到明細表頭/],
+      // A page of details missing: the second card's block and the closing row are gone.
+      ['the detail table cut short', [...rowsOf.slice(0, rowsOf.findIndex((r) => r.includes('範例鈦金卡'))), ...rowsOf.slice(rowsOf.findIndex((r) => /結\s+束/.test(r)))].join('\n'), /找不到明細最後|有金額，但不是認得的列/],
+      ['the closing row missing', editRow(/^\s*本期應繳總額：/, () => ''), /找不到明細最後|有金額，但不是認得的列/],
+      ['the previous-balance row disagrees', editRow(/上期應繳總額：/, (r) => r.replace(/7,350$/, '7,530')), /上期應繳總額和應繳總額列不一致/],
+      ['the statement month disagrees', base.replace(/^120年 01 月份/m, '120年 02 月份'), /帳單月份/],
+      ['no closing date', editRow(/^\s+\d{3}\/\d{2}\/\d{2}\s+\d{3}\/\d{2}\/\d{2}\s+100,000/, () => ''), /找不到結帳日/],
+    ];
+    // An old purchase posted in this period (a delayed charge) is read.
+    eq('HNCB old purchase posted this period', ST.parseStatementText(variant([...M.lines, { date: '2030-10-10', post: '2031-01-10', desc: 'EXAMPLE 延遲請款', amount: 10, card: '0601' }])).lines.find((l) => l.description === 'EXAMPLE 延遲請款')?.postDate, '2031-01-10');
+    for (const [label, text, why] of refusals) {
+      try {
+        ST.parseStatementText(text);
+        fail(`HNCB ${label}: parsed, want a refusal`);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!/^華南帳單：/.test(msg) || !why.test(msg)) fail(`HNCB ${label}: ${msg}`);
+        if (/EXAMPLE/.test(msg)) fail(`HNCB ${label}: the refusal repeats the row: ${msg}`);
+      }
+    }
+  }
 
   // The scenario, on a copy of the demo ledger.
   const src = open();
@@ -739,6 +811,70 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
         must(`autopay ${to}`, R.saveBill(db, { type: 'transfer', accountId: bank, toAccountId: to, amount, nextDate, frequency: 'monthly', automatic: true })).id!;
       const changes = (p: ReturnType<typeof A.planAutopay>) => (p.kind === 'change' ? p.changes.map((c) => [c.action, D.toString(c.amount, 0)]) : p.kind);
       eq('no autopay for the card', A.planAutopay(db, cat).kind, 'none');
+      // No autopay into the card: the offer to create one, from the statement's own due date and
+      // amount due (autopay.ts autopayOffer / createAutopay), only for a confirmed card.
+      {
+        const { autopayConfirmed } = await import('../src/web/statement-page.js');
+        eq('offer: the upload link alone is not a confirmed card', A.autopayOffer(db, cat, autopayConfirmed(db, cat, new Set()))?.kind, 'unconfirmed');
+        const ok = autopayConfirmed(db, cat, new Set(['0401']));
+        const o = A.autopayOffer(db, cat, ok);
+        eq(
+          'offer: the card, its last payer, the due date and 本期應繳; card accounts never pay',
+          o?.kind === 'offer' ? [o.offer.cards.map((c) => c.accountId), o.offer.from, o.offer.date, D.toString(o.offer.amount, 0), o.offer.payers.some((p) => p.id === cardC)] : o?.kind,
+          [[cardC], bank, '2030-11-02', '31456', false],
+        );
+        eq('offer: no due date printed', A.autopayOffer(db, { ...cat, statement: { ...cat.statement, dueDate: null } }, ok)?.kind, 'nodue');
+        eq('offer: totals that do not add up offer nothing', A.autopayOffer(db, { ...cat, totalsOk: false }, ok), null);
+        const part = add('2030-10-25', 'transfer', bank, '30000', { toAccountId: cardC });
+        const op = A.autopayOffer(db, cat, ok);
+        eq('offer: paid in part by hand this period, the rest', op?.kind === 'offer' ? [D.toString(op.offer.amount, 0), D.toString(op.offer.paid, 0)] : op?.kind, ['1456', '30000']);
+        // Created for the rest, the statement read again (commit, 套用對應, a new upload) keeps the rest:
+        // the updater counts the payment by hand too.
+        const rest = A.createAutopay(db, cat, ok, { card: cardC, from: bank });
+        if (!rest.ok) fail(`create autopay for the rest: ${rest.error}`);
+        else {
+          const restAmount = () => (db.prepare('SELECT transfer_amount AS x FROM transactions WHERE bill_id = ?').get(rest.id) as { x: number }).x;
+          eq('created for the rest after a part payment by hand', restAmount(), 145600);
+          eq('the statement read again: the rest stays', [changes(A.planAutopay(db, cat)), A.applyAutopay(db, cat).applied ?? false, A.syncAutopay(db, cat, null)?.applied ?? false, restAmount()], [[['same', '1456']], false, false, 145600]);
+          must('delete the autopay for the rest', R.deleteBill(db, rest.id));
+        }
+        must('remove the part payment', deleteEntry(db, part));
+        // A schedule funded in another currency already pays the card: the updater leaves it
+        // alone (none), but a second schedule would pay the card twice.
+        const usd = must('USD bank', saveAccount(db, { name: 'Bank U 測試', currency: 'USD', assetClass: 'cash' })).id!;
+        const usdBill = must('USD autopay', R.saveBill(db, { type: 'transfer', accountId: usd, toAccountId: cardC, amount: '1000', transferAmount: '31456', nextDate: '2030-11-02', frequency: 'monthly', automatic: true })).id!;
+        const ux = A.autopayOffer(db, cat, ok);
+        eq('another-currency schedule: not updated, not offered, not created', [A.planAutopay(db, cat).kind, ux?.kind, A.createAutopay(db, cat, ok, { card: cardC, from: bank }).ok], ['none', 'exists', false]);
+        eq('another-currency schedule: the only one, as it was', (db.prepare('SELECT COUNT(*) AS n, MAX(t.transfer_amount) AS x FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE t.to_account_id = ?').get(cardC) as { n: number; x: number }), { n: 1, x: 3145600 });
+        must('delete the USD autopay', R.deleteBill(db, usdBill));
+        // A remembered mapping whose account is no longer a card (reclassified since): not confirmed.
+        const notCard = must('bank Z', saveAccount(db, { name: 'Bank Z 測試', currency: 'TWD', assetClass: 'cash' })).id!;
+        const stale = { ...cat, cards: cat.cards.map((c) => ({ ...c, accountId: notCard, account: 'Bank Z 測試', source: 'saved' as const })) };
+        eq(
+          'a remembered mapping to a non-card account: not confirmed, not offered, not created',
+          [[...autopayConfirmed(db, stale, new Set())], A.autopayOffer(db, stale, new Set(['0401']))?.kind, A.createAutopay(db, stale, new Set(['0401']), { card: notCard, from: bank }).ok],
+          [[], 'unconfirmed', false],
+        );
+        const whole = add('2030-10-25', 'transfer', bank, '31456', { toAccountId: cardC });
+        eq('offer: already paid in full by hand this period', A.autopayOffer(db, cat, ok)?.kind, 'paid');
+        must('remove the hand payment', deleteEntry(db, whole));
+        eq('create: a card account as payer refused', A.createAutopay(db, cat, ok, { card: cardC, from: cardC }).ok, false);
+        eq('create: a card that is not on the statement refused', A.createAutopay(db, cat, ok, { card: cardS, from: bank }).ok, false);
+        eq('create: unconfirmed card refused', A.createAutopay(db, cat, new Set(), { card: cardC, from: bank }).ok, false);
+        eq('refused creates wrote nothing', A.planAutopay(db, cat).kind, 'none');
+        const made = A.createAutopay(db, cat, ok, { card: cardC, from: bank });
+        if (!made.ok) fail(`create autopay: ${made.error}`);
+        else {
+          const row = db
+            .prepare('SELECT b.frequency, b.next_date AS d, b.origin, b.automatic AS auto, t.account_id AS a, t.to_account_id AS b2, t.transfer_amount AS x FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE b.id = ?')
+            .get(made.id) as { frequency: string; d: string; origin: string; auto: number; a: number; b2: number; x: number };
+          eq('created: monthly automatic debit, bank to card, 本期應繳 from the due date', [row.frequency, row.d, row.origin, row.auto, row.a === bank, row.b2 === cardC, row.x], ['monthly', '2030-11-02', 'app', 1, true, true, 3145600]);
+          eq('created: the statement now plans it as it is', changes(A.planAutopay(db, cat)), [['same', '31456']]);
+          eq('created: no second offer, and a second create refused', [A.autopayOffer(db, cat, ok), A.createAutopay(db, cat, ok, { card: cardC, from: bank }).ok], [null, false]);
+          must('delete the created autopay', R.deleteBill(db, made.id));
+        }
+        eq('deleted again: no autopay for the card', A.planAutopay(db, cat).kind, 'none');
+      }
       const billC = bill(cardC, '40000', '2030-11-02');
       eq('one autopay: planned at 本期應繳', changes(A.planAutopay(db, cat)), [['update', '31456']]);
       eq('one autopay: written', [A.applyAutopay(db, cat).applied, tmpl(billC), next(billC)], [true, 3145600, '2030-11-02']);
@@ -879,6 +1015,112 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
   const un = await post('/import/statement/undo', [['batch', String(batch)], ['back', '/import/statement']]);
   if (un.status !== 303 || !/undone=/.test(un.headers.get('location') ?? '')) fail(`/import/statement/undo: ${un.headers.get('location')}`);
   if (demo() !== before) fail('undoing the web statement import did not restore the demo ledger byte for byte');
+  // Hua Nan: a refused statement stages nothing and writes nothing, on the web
+  // (no entries, autopay or assertion) and in the CLI; an accepted one commits, a second
+  // run adds nothing, undo restores the ledger byte for byte.
+  {
+    const refusedText = F.hncbFixture().replace(/(EXAMPLE 書店\s+)450/, '$1540');
+    const staged = () => (existsSync(stage) ? readdirSync(stage).sort().join(',') : '');
+    const stagedBefore = staged();
+    const bad = new FormData();
+    bad.append('file', new Blob([refusedText]), 'hncb-bad.txt');
+    bad.append('account', String(cardA));
+    const rb = await fetch(`${base}/import/statement/upload`, { method: 'POST', body: bad, redirect: 'manual' });
+    if (!decodeURIComponent(rb.headers.get('location') ?? '').includes('華南帳單')) fail(`refused HNCB upload: ${rb.status} ${rb.headers.get('location')}`);
+    if (staged() !== stagedBefore || demo() !== before) fail('a refused HNCB upload staged a file or changed the ledger');
+    const badFile = join(home, 'hncb-bad.txt');
+    writeFileSync(badFile, refusedText);
+    const cliBad = spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', badFile, '--account', String(cardA)], { cwd: APP, env, encoding: 'utf8' });
+    if (cliBad.status === 0 || !cliBad.stderr.includes('華南帳單') || demo() !== before) fail(`refused HNCB in the CLI: ${cliBad.status} ${cliBad.stdout}${cliBad.stderr}`);
+
+    const hf = new FormData();
+    hf.append('file', new Blob([F.hncbFixture()]), 'hncb.txt');
+    hf.append('account', String(cardA));
+    const hu = await fetch(`${base}/import/statement/upload`, { method: 'POST', body: hf, redirect: 'manual' });
+    const hs = /s=([0-9a-f]{16})/.exec(hu.headers.get('location') ?? '')?.[1];
+    if (hu.status !== 303 || !hs) return fail(`HNCB upload: ${hu.status} ${hu.headers.get('location')}`);
+    const hp = await (await fetch(`${base}/import/statement?s=${hs}&acct_0601=${cardA}&acct_0602=${cardA}`)).text();
+    if (!hp.includes('帳單有、帳本沒有：5 筆') || !hp.includes('繳款未記') || hp.includes('還沒用真實帳單驗證過') || INLINE_CODE.test(hp)) fail('HNCB /import/statement page');
+    const take = [2, 3, 4, 5, 6];
+    const hd = await post('/import/statement/commit', [['s', hs], ['acct_0601', String(cardA)], ['acct_0602', String(cardA)], ...take.flatMap((i) => [['take', String(i)], [`cat_${i}`, '']] as Array<[string, string]>)]);
+    const hb = Number(/done=(\d+)/.exec(hd.headers.get('location') ?? '')?.[1]);
+    if (hd.status !== 303 || !hb) return fail(`HNCB commit: ${hd.status} ${decodeURIComponent(hd.headers.get('location') ?? '')}`);
+    const again = await (await fetch(`${base}/import/statement?s=${hs}&acct_0601=${cardA}&acct_0602=${cardA}`)).text();
+    if (!again.includes('帳單有、帳本沒有：0 筆')) fail('HNCB after commit: lines still missing');
+    const rerun = await post('/import/statement/commit', [['s', hs], ['acct_0601', String(cardA)], ['acct_0602', String(cardA)], ['take', '2'], ['cat_2', '']]);
+    if (/done=/.test(rerun.headers.get('location') ?? '')) fail('HNCB: committing the same line twice was accepted');
+    const hun = await post('/import/statement/undo', [['batch', String(hb)], ['back', '/import/statement']]);
+    if (!/undone=/.test(hun.headers.get('location') ?? '')) fail(`HNCB undo: ${hun.headers.get('location')}`);
+    if (demo() !== before) fail('undoing the HNCB web import did not restore the demo ledger byte for byte');
+
+    const hncbFile = join(F.STATEMENT_FIXTURES, 'hncb.txt');
+    const run = () => spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', hncbFile, '--account', String(cardA)], { cwd: APP, env, encoding: 'utf8' });
+    const c1 = run();
+    const cb = Number(/第 (\d+) 批/.exec(c1.stdout)?.[1]);
+    if (c1.status !== 0 || !c1.stdout.includes('已新增 5 筆') || !cb) fail(`HNCB CLI import: ${c1.status} ${c1.stdout}${c1.stderr}`);
+    const c2 = run();
+    if (c2.status !== 0 || !c2.stdout.includes('沒有要新增的明細')) fail(`HNCB CLI re-run: ${c2.status} ${c2.stdout}${c2.stderr}`);
+    const cu = spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', '--undo', String(cb)], { cwd: APP, env, encoding: 'utf8' });
+    if (cu.status !== 0 || demo() !== before) fail(`HNCB CLI undo did not restore the demo ledger: ${cu.status} ${cu.stdout}${cu.stderr}`);
+  }
+  // A card with no autopay on the web: 建立自扣 is offered only once the card's account is named
+  // on the page (not by the upload link alone), creates one monthly bank -> card transfer at
+  // 本期應繳 from the due date, and is not offered or accepted twice. Own card account, removed again.
+  {
+    const { deleteAccount } = await import('../src/accounts.js');
+    const d0 = open();
+    let cardN = 0;
+    let bankN = 0;
+    try {
+      cardN = saveAccount(d0, { name: 'Card N 自扣測試', currency: 'TWD', assetClass: 'credit' }).id!;
+      bankN = (d0.prepare("SELECT id FROM accounts WHERE asset_class = 'cash' AND currency = 'TWD' AND is_closed = 0 ORDER BY id LIMIT 1").get() as { id: number }).id;
+    } finally {
+      d0.close();
+    }
+    const nf = new FormData();
+    nf.append('file', new Blob([F.cathayFixture()]), 'cathay.txt');
+    nf.append('account', String(cardN));
+    const nu = await fetch(`${base}/import/statement/upload`, { method: 'POST', body: nf, redirect: 'manual' });
+    const ns = /s=([0-9a-f]{16})/.exec(nu.headers.get('location') ?? '')?.[1];
+    const form = 'action="/import/statement/autopay"';
+    if (!ns) fail(`建立自扣 upload: ${nu.status} ${nu.headers.get('location')}`);
+    else {
+      const p1 = await (await fetch(`${base}/import/statement?s=${ns}`)).text();
+      if (!p1.includes('沒有轉入這張卡的週期收支') || !p1.includes('要建立自扣，先在') || p1.includes(form)) fail('建立自扣: offered for a card named only by the upload link');
+      const refused = await post('/import/statement/autopay', [['s', ns], ['card', String(cardN)], ['from', String(bankN)]]);
+      if (/autopay=/.test(refused.headers.get('location') ?? '')) fail('建立自扣: accepted for a card named only by the upload link');
+      const p2 = await (await fetch(`${base}/import/statement?s=${ns}&acct_0401=${cardN}`)).text();
+      if (!p2.includes(form) || !p2.includes(`name="acct_0401" value="${cardN}"`) || INLINE_CODE.test(p2)) fail('建立自扣: no form once the card is named');
+      const fields: Array<[string, string]> = [['s', ns], ['acct_0401', String(cardN)], ['card', String(cardN)], ['from', String(bankN)]];
+      const made = await post('/import/statement/autopay', fields);
+      const loc = made.headers.get('location') ?? '';
+      const billId = Number(/autopay=(\d+)/.exec(loc)?.[1]);
+      if (made.status !== 303 || !billId) fail(`建立自扣: ${made.status} ${decodeURIComponent(loc)}`);
+      else {
+        const p3 = await (await fetch(base + loc)).text();
+        if (!p3.includes('已建立自扣') || p3.includes(form) || !p3.includes('不用改')) fail('建立自扣: page after creating');
+        const twice = await post('/import/statement/autopay', fields);
+        if (/autopay=/.test(twice.headers.get('location') ?? '')) fail('建立自扣: a second autopay was created');
+        const d1 = open();
+        try {
+          const row = d1
+            .prepare('SELECT COUNT(*) AS n, b.frequency AS f, b.automatic AS auto, b.next_date AS d, t.account_id AS a, t.transfer_amount AS x FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE t.to_account_id = ?')
+            .get(cardN) as { n: number; f: string; auto: number; d: string; a: number; x: number };
+          eq('建立自扣 on the web: one monthly automatic transfer from the bank at 本期應繳 on the due date', [row.n, row.f, row.auto, row.d, row.a === bankN, row.x], [1, 'monthly', 1, '2030-11-02', true, 3145600]);
+          if (!R.deleteBill(d1, billId).ok) fail('建立自扣: delete the created schedule');
+        } finally {
+          d1.close();
+        }
+      }
+    }
+    const d2 = open();
+    try {
+      if (!deleteAccount(d2, cardN).ok) fail('建立自扣: delete the card account');
+    } finally {
+      d2.close();
+    }
+    if (demo() !== before) fail('the 建立自扣 check did not leave the demo ledger as it was');
+  }
   // An imported (AceMoney) schedule the autopay changed is the app's from then on: importing
   // the AceMoney file again keeps the new amount and the skipped occurrence, and still
   // replaces the schedules it owns (every template shares one uid). Synthetic file, own ledger.
@@ -1305,6 +1547,170 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
       d.close();
     }
   }
+  // Hua Nan: card accounts must be confirmed. The upload only previews; an account from the upload
+  // link or a guess is never confirmed, so 新增勾選的明細 is refused (nothing written, nothing
+  // remembered) and 套用對應 with 「未對應」 leaves the autopay. 套用對應 naming every card's
+  // account confirms it and sets the autopay; the lines then add without touching the autopay.
+  // Every form is posted as the page renders it. A one-card statement and the demo's card
+  // schedule, moved into the statement's period.
+  {
+    const d = open();
+    const bill = d
+      .prepare("SELECT b.id, b.next_date, t.amount, t.transfer_amount FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE t.type = 'transfer' AND t.to_account_id = ?")
+      .get(cardA) as { id: number; next_date: string; amount: number; transfer_amount: number };
+    const tmpl = () => (d.prepare('SELECT transfer_amount AS x FROM transactions WHERE bill_id = ?').get(bill.id) as { x: number }).x;
+    const setT = (minor: number) => d.prepare('UPDATE transactions SET amount = ?, transfer_amount = ? WHERE bill_id = ?').run(minor, minor, bill.id);
+    const txCount = () => (d.prepare('SELECT COUNT(*) AS n FROM transactions').get() as { n: number }).n;
+    const remembered = () => JSON.stringify(d.prepare("SELECT card_last4, account_id FROM card_statement_accounts WHERE issuer = 'hncb'").all());
+    const oneCard = F.hncbStatement({ ...F.HNCB_MODEL, cards: [F.HNCB_MODEL.cards[0]!], lines: F.HNCB_MODEL.lines.filter((l) => l.card !== '0602') });
+    // The fields a browser would send for the page's form posting to `action`; `set` changes a field as a user would.
+    const formFields = (html: string, action: string, set: Record<string, string> = {}): Array<[string, string]> => {
+      const at = html.indexOf(`action="${action}"`);
+      if (at < 0) return [];
+      const form = html.slice(at, html.indexOf('</form>', at));
+      const attr = (tag: string, a: string) => new RegExp(`\\s${a}="([^"]*)"`).exec(tag)?.[1] ?? null;
+      const unesc = (v: string) => v.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+      const out: Array<[string, string]> = [];
+      for (const [tag] of form.matchAll(/<input\b[^>]*>/g)) {
+        const name = attr(tag, 'name');
+        if (!name || / disabled/.test(tag) || (attr(tag, 'type') === 'checkbox' && !/ checked/.test(tag))) continue;
+        out.push([name, unesc(attr(tag, 'value') ?? '')]);
+      }
+      for (const [, name, body] of form.matchAll(/<select name="([^"]+)">([\s\S]*?)<\/select>/g)) out.push([name!, unesc(/<option value="([^"]*)" selected>/.exec(body!)?.[1] ?? '')]);
+      return out.map(([k, v]) => [k, k in set ? set[k]! : v]);
+    };
+    d.prepare('UPDATE bills SET next_date = ? WHERE id = ?').run('2031-02-05', bill.id);
+    setT(4000000);
+    const batches: number[] = [];
+    const planted: number[] = [];
+    const must = <T extends { ok: boolean; error?: string }>(what: string, r: T): T => {
+      if (!r.ok) throw new Error(`${what}: ${r.error}`);
+      return r;
+    };
+    try {
+      const up = async (text: string, account?: number) => {
+        const f = new FormData();
+        f.append('file', new Blob([text]), 'hncb.txt');
+        if (account) f.append('account', String(account));
+        const u = await fetch(`${base}/import/statement/upload`, { method: 'POST', body: f, redirect: 'manual' });
+        return /s=([0-9a-f]{16})/.exec(u.headers.get('location') ?? '')?.[1] ?? '';
+      };
+      const pageOf = async (path: string) => (await fetch(base + path)).text();
+      const tx0 = txCount();
+      const mem0 = remembered();
+
+      // From the card's own page: previewed, the account preselected but not confirmed.
+      const s1 = await up(oneCard, cardA);
+      const p1 = await pageOf(`/import/statement?s=${s1}`);
+      if (!s1 || tmpl() !== 4000000 || txCount() !== tx0) fail(`HNCB upload from the card page changed the autopay or the ledger: template ${tmpl()}`);
+      if (p1.includes('已把 2031-02-05 的自扣') || !p1.includes('預覽：末四碼 0601 的帳戶還沒確認') || !/<button type="submit" class="primary" disabled>/.test(p1)) fail('HNCB upload page does not hold the lines as a preview');
+      // Its commit form, sent anyway: refused, nothing written or remembered.
+      const c1 = await post('/import/statement/commit', formFields(p1, '/import/statement/commit'));
+      if (/done=/.test(c1.headers.get('location') ?? '') || txCount() !== tx0 || remembered() !== mem0 || tmpl() !== 4000000) fail(`HNCB commit with the upload link's account was accepted: ${c1.headers.get('location')}`);
+      // 套用對應 with the select turned to 「未對應」: the autopay stays.
+      const m0 = await post('/import/statement/map', formFields(p1, '/import/statement/map', { acct_0601: '' }));
+      if (m0.status !== 303 || tmpl() !== 4000000) fail(`HNCB 套用對應 with 未對應 changed the autopay: ${tmpl()}`);
+
+      // A guess from 2 of the card's 4 lines already in the ledger: previewed only, never added or remembered.
+      for (const [date, amount] of [['2030-12-24', '180'], ['2030-12-30', '1280']] as const) planted.push(must(`plant ${amount}`, addEntry(d, { date, type: 'expense', accountId: cardA, amount })).id!);
+      const s2 = await up(oneCard);
+      const p2 = await pageOf(`/import/statement?s=${s2}`);
+      if (!p2.includes('推測') || !p2.includes('預覽：末四碼 0601 的帳戶還沒確認')) fail('HNCB: the guessed account is not shown as an unconfirmed guess');
+      const tx1 = txCount();
+      const c2 = await post('/import/statement/commit', formFields(p2, '/import/statement/commit'));
+      if (/done=/.test(c2.headers.get('location') ?? '') || txCount() !== tx1 || remembered() !== mem0) fail(`HNCB commit with a guessed account was accepted or remembered: ${c2.headers.get('location')}, ${remembered()}`);
+      // The balance assertion is a preview too until the account is confirmed: no form to save it.
+      const assertForm = 'action="/assertion/save"';
+      if (p1.includes(assertForm) || p2.includes(assertForm) || !p2.includes('這裡只是試算')) fail('HNCB: the statement page offers to save a balance assertion for an unconfirmed account');
+
+      // The CLI shares the rule (commitStatement): the same guess without --account is previewed and
+      // refused, nothing written or remembered; --dry-run writes nothing; --account naming an account
+      // that is not a card account confirms nothing. --account 0601=<card> adds, a re-run adds 0, undo restores.
+      const oneFile = join(home, 'hncb-one.txt');
+      writeFileSync(oneFile, oneCard);
+      const batchCount = () => (d.prepare('SELECT COUNT(*) AS n FROM import_batches').get() as { n: number }).n;
+      let nb = batchCount();
+      const cli = (...args: string[]) => spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', ...args], { cwd: APP, env, encoding: 'utf8' });
+      const unchanged = () => txCount() === tx1 && remembered() === mem0 && batchCount() === nb && tmpl() === 4000000;
+      const g1 = cli(oneFile);
+      if (g1.status === 0 || !g1.stdout.includes('推測') || !g1.stderr.includes('末四碼 0601 的帳戶還沒確認') || !unchanged()) fail(`HNCB CLI with a guessed account: ${g1.status} ${g1.stderr}, remembered ${remembered()}`);
+      const g2 = cli(oneFile, '--dry-run');
+      if (g2.status !== 0 || !unchanged()) fail(`HNCB CLI --dry-run: ${g2.status} ${g2.stderr}`);
+      const bank = (d.prepare("SELECT id FROM accounts WHERE asset_class <> 'credit' ORDER BY id LIMIT 1").get() as { id: number }).id;
+      const g3 = cli(oneFile, '--account', `0601=${bank}`);
+      if (g3.status === 0 || g3.stdout.includes('已新增') || !unchanged()) fail(`HNCB CLI with a non-card account: ${g3.status} ${g3.stdout}${g3.stderr}`);
+      const g4 = cli(oneFile, '--account', `0601=${cardA}`);
+      const gb = Number(/第 (\d+) 批/.exec(g4.stdout)?.[1]);
+      if (g4.status !== 0 || !g4.stdout.includes('已新增 2 筆') || !gb || txCount() !== tx1 + 2 || remembered() !== JSON.stringify([{ card_last4: '0601', account_id: cardA }]) || tmpl() !== 4000000)
+        fail(`HNCB CLI with --account 0601: ${g4.status} ${g4.stdout}${g4.stderr}, remembered ${remembered()}`);
+      const g5 = cli(oneFile, '--account', `0601=${cardA}`);
+      if (g5.status !== 0 || !g5.stdout.includes('沒有要新增的明細') || txCount() !== tx1 + 2) fail(`HNCB CLI re-run: ${g5.status} ${g5.stdout}${g5.stderr}`);
+      const g6 = cli('--undo', String(gb));
+      if (g6.status !== 0 || txCount() !== tx1 || remembered() !== mem0) fail(`HNCB CLI undo: ${g6.status} ${g6.stdout}${g6.stderr}, remembered ${remembered()}`);
+      nb = batchCount(); // the undone batch row stays, stamped undone_at
+      // The whole statement or nothing: a card that is neither named, remembered nor guessable, or one
+      // of two cards left unnamed, refuses the run (exit 1, the card named) with nothing written;
+      // --dry-run still previews and says which card is missing.
+      const only0602 = F.hncbStatement({ ...F.HNCB_MODEL, cards: [F.HNCB_MODEL.cards[1]!], lines: F.HNCB_MODEL.lines.filter((l) => l.card !== '0601') });
+      const file0602 = join(home, 'hncb-0602.txt');
+      writeFileSync(file0602, only0602);
+      const g7 = cli(file0602);
+      if (g7.status === 0 || g7.stdout.includes('沒有要新增的明細') || !g7.stderr.includes('末四碼 0602 的帳戶還沒確認') || !unchanged()) fail(`HNCB CLI with an unmapped card: ${g7.status} ${g7.stdout}${g7.stderr}`);
+      const twoFile = join(home, 'hncb-two.txt');
+      writeFileSync(twoFile, F.hncbFixture());
+      const g8 = cli(twoFile, '--account', `0601=${cardA}`);
+      if (g8.status === 0 || g8.stdout.includes('已新增') || !g8.stderr.includes('末四碼 0602 的帳戶還沒確認') || !unchanged()) fail(`HNCB CLI with one of two cards named: ${g8.status} ${g8.stdout}${g8.stderr}`);
+      const g9 = cli(twoFile, '--account', `0601=${cardA}`, '--dry-run');
+      if (g9.status !== 0 || !g9.stdout.includes('末四碼 0602 的帳戶還沒確認') || !unchanged()) fail(`HNCB CLI --dry-run with one of two cards named: ${g9.status} ${g9.stdout}${g9.stderr}`);
+      // The guess confirmed on 套用對應 (the page's own form): the autopay follows, the lines then add.
+      const m1 = await post('/import/statement/map', formFields(p2, '/import/statement/map'));
+      const p3 = await pageOf(m1.headers.get('location') ?? '');
+      if (tmpl() !== 163000 || !p3.includes('已把 2031-02-05 的自扣') || p3.includes('預覽：末四碼')) fail(`HNCB 套用對應 confirming the account: template ${tmpl()}`);
+      // Confirmed: the page's balance-assertion form saves it (removed again right away).
+      const fa = formFields(p3, '/assertion/save');
+      const ra = fa.length ? await post('/assertion/save', fa) : null;
+      const saved = d.prepare('SELECT id FROM balance_assertions WHERE account_id = ? AND date = ?').get(cardA, F.HNCB_MODEL.closing) as { id: number } | undefined;
+      if (saved) d.prepare('DELETE FROM balance_assertions WHERE id = ?').run(saved.id);
+      if (!ra || ra.status !== 303 || !saved || p3.includes('這裡只是試算')) fail(`HNCB: the balance assertion of a confirmed account was not saved: ${ra?.status} ${JSON.stringify(fa)}`);
+      setT(4000000);
+      const c3 = await post('/import/statement/commit', formFields(p3, '/import/statement/commit'));
+      const b3 = Number(/done=(\d+)/.exec(c3.headers.get('location') ?? '')?.[1]);
+      if (b3) batches.push(b3);
+      if (!b3 || txCount() !== tx1 + 2 || tmpl() !== 4000000 || remembered() !== JSON.stringify([{ card_last4: '0601', account_id: cardA }])) fail(`HNCB commit after 套用對應: batch ${b3}, rows ${tx1} -> ${txCount()}, template ${tmpl()}, remembered ${remembered()}`);
+
+      // Remembered from that confirmed import: the next upload's commit form carries it and adds the
+      // lines, still without touching the autopay; two cards with one named on 套用對應 change nothing.
+      deleteEntry(d, planted.shift()!);
+      const s4 = await up(oneCard);
+      const p4 = await pageOf(`/import/statement?s=${s4}`);
+      const f4 = formFields(p4, '/import/statement/commit');
+      if (p4.includes('預覽：末四碼') || !f4.some(([k, v]) => k === 'acct_0601' && v === String(cardA))) fail(`HNCB: a remembered account is not treated as confirmed: ${JSON.stringify(f4)}`);
+      const tx4 = txCount();
+      const c4 = await post('/import/statement/commit', f4);
+      const b4 = Number(/done=(\d+)/.exec(c4.headers.get('location') ?? '')?.[1]);
+      if (b4) batches.push(b4);
+      if (!b4 || txCount() !== tx4 + 1 || tmpl() !== 4000000) fail(`HNCB commit with a remembered account: batch ${b4}, rows ${tx4} -> ${txCount()}, template ${tmpl()}`);
+      const s5 = await up(F.hncbFixture(), cardA);
+      const half = await post('/import/statement/map', [['s', s5], ['acct_0601', String(cardA)]]);
+      if (half.status !== 303 || tmpl() !== 4000000) fail(`HNCB 套用對應 with one card not named changed the autopay: ${tmpl()}`);
+      // One of two cards confirmed: the whole statement's balance is no balance of that card's account.
+      const ph = await pageOf(half.headers.get('location') ?? '');
+      if (ph.includes(assertForm) || !ph.includes('這裡只是試算')) fail('HNCB: with one of two cards confirmed, the whole balance can be saved to its account');
+      // Both cards confirmed to the same account: it can (the autopay this 套用對應 sets is put back).
+      const full = await post('/import/statement/map', [['s', s5], ['acct_0601', String(cardA)], ['acct_0602', String(cardA)]]);
+      const pf = await pageOf(full.headers.get('location') ?? '');
+      setT(4000000);
+      if (!pf.includes(assertForm) || pf.includes('這裡只是試算')) fail('HNCB: both cards confirmed to one account, but no balance assertion form');
+    } finally {
+      for (const b of batches.reverse()) await post('/import/statement/undo', [['batch', String(b)], ['back', '/import/statement']]);
+      for (const id of [...batches]) d.prepare('DELETE FROM import_batches WHERE id = ?').run(id);
+      for (const id of planted) deleteEntry(d, id);
+      d.prepare("DELETE FROM card_statement_accounts WHERE issuer = 'hncb'").run();
+      d.prepare('UPDATE bills SET next_date = ? WHERE id = ?').run(bill.next_date, bill.id);
+      d.prepare('UPDATE transactions SET amount = ?, transfer_amount = ? WHERE bill_id = ?').run(bill.amount, bill.transfer_amount, bill.id);
+      d.close();
+    }
+  }
   const junk = new FormData();
   junk.append('file', new Blob([Buffer.from('hello')]), 'x.txt');
   const r2 = await fetch(`${base}/import/statement/upload`, { method: 'POST', body: junk, redirect: 'manual' });
@@ -1329,10 +1735,10 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
 
   // CLI dry run.
   const cli = spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', join(F.STATEMENT_FIXTURES, 'dbs.txt'), '--dry-run'], { cwd: APP, env, encoding: 'utf8' });
-  if (cli.status !== 0 || !cli.stdout.includes('星展銀行') || !cli.stdout.includes('✓ 明細合計') || !cli.stdout.includes('卡片 → 帳戶')) fail(`npm run statement --dry-run: ${cli.status} ${cli.stdout}${cli.stderr}`);
+  if (cli.status !== 0 || !cli.stdout.includes('星展銀行') || !cli.stdout.includes('✓ 明細合計') || !cli.stdout.includes('卡片 → 帳戶') || cli.stdout.includes('還沒用真實帳單驗證過')) fail(`npm run statement --dry-run: ${cli.status} ${cli.stdout}${cli.stderr}`);
 
   if (failures === f0)
-    ok('statements: every issuer parses to its own totals; matching (tolerance, 1:1, refunds, groups, near amounts, split payments, 轉分期, instalments by amount and by plan, offsets, wrong-date guard), commit, re-plan, undo byte for byte, assertion offer; password never in errors or staging; web flow and CLI; the autopay follows the amount due (one card, per card by its own lines, nothing owed skipped once however often read; posted/overdue/unverified/unmapped/several/weekly/unread rows/uncovered card left alone, what was paid in the period netted first, read from the postings by where each went, for one card or several, a card credited more than its share refused; on upload, on the commit or on 套用對應 alone, another card chosen later puts back what the schedule still shows, kept on undo; imported schedules it changed survive a re-import); a trade report dropped there is pointed to /import, whose upload keeps nothing it cannot read');
+    ok('statements: every issuer parses to its own totals; matching (tolerance, 1:1, refunds, groups, near amounts, split payments, 轉分期, instalments by amount and by plan, offsets, wrong-date guard), commit, re-plan, undo byte for byte, assertion offer; password never in errors or staging; web flow and CLI; the autopay follows the amount due (one card, per card by its own lines, nothing owed skipped once however often read; posted/overdue/unverified/unmapped/several/weekly/unread rows/uncovered card left alone, what was paid in the period netted first, read from the postings by where each went, for one card or several, a card credited more than its share refused; on upload, on the commit or on 套用對應 alone, another card chosen later puts back what the schedule still shows, kept on undo; imported schedules it changed survive a re-import); payments by hand count as paid too; a card with no autopay is offered one (monthly automatic from its last payer at 本期應繳 less what was paid by hand, kept when the statement is read again, from the due date; only for a card named on the page or remembered and still a card, never a guess or the upload link; card accounts never pay; not when another-currency schedule pays the card; not twice; web form and route); a trade report dropped there is pointed to /import, whose upload keeps nothing it cannot read');
 }
 
 /**

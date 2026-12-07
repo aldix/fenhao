@@ -1,0 +1,10 @@
+{
+  "這份帳單的卡已經有自扣（或帳單合計對不上），沒有新建": "This statement's cards already have an autopay (or its totals do not add up); none was created",
+  "卡片的帳戶還沒確認：先在「卡片對應的帳戶」選好並按「套用對應」": "The cards' accounts are not confirmed yet: choose them under Card accounts and press Apply mapping first",
+  "帳單上沒有繳款截止日，請到週期收支手動新增": "The statement prints no due date; add the autopay under Recurring bills by hand",
+  "這期已經轉入 {paid}，沒有要扣的": "{paid} was already transferred this period; nothing is left to debit",
+  "要繳的卡不在這份帳單上": "That card is not on this statement",
+  "請選擇扣款的銀行帳戶": "Choose the bank account to debit",
+  "{issuer}信用卡自扣（從帳單建立）": "{issuer} card autopay (created from a statement)",
+  "這張卡已經有轉入它的週期收支，沒有新建": "A recurring bill already pays this card; none was created"
+}

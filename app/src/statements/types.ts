@@ -101,6 +101,19 @@ export interface StatementParser {
   id: string;
   /** The issuer's name, a translation key (N_): show it with t(). */
   name: string;
+  /**
+   * The layout was built from synthetic statements only, never checked against
+   * a real one: the issuer lists say so, and nothing should be imported from it
+   * into a real ledger until it has been.
+   */
+  unverified?: boolean;
+  /**
+   * Card accounts must be confirmed: one counts only when the request names it
+   * (套用對應, or a mapping remembered by a confirmed import), never the upload
+   * link's or a guess. Lines are added only for confirmed cards, and the
+   * autopay changes on 套用對應 alone, naming every card's account.
+   */
+  autopayOnConfirm?: boolean;
   /** True when the text is this issuer's statement. Cheap: it runs for every parser. */
   detect(text: string): boolean;
   parse(text: string): ParsedStatement;

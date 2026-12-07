@@ -44,9 +44,9 @@ import { cardInstalments } from './cards.js';
 import { undoBatch } from './csv-import.js';
 import { addEntry, payeeIdFor } from './entry.js';
 import { ledgerRows, matchLines, similarity, textKey, type LedgerRow, type MatchInput } from './reconcile.js';
-import { checkTotals, parseStatementText, type ParsedStatement, type StatementLine, type TotalsCheck } from './statements/index.js';
+import { checkTotals, parseStatementText, PARSERS, unverifiedNote, type ParsedStatement, type StatementLine, type TotalsCheck } from './statements/index.js';
 import { addDays, dayGap } from './statements/text.js';
-import { t, tn, N_ } from './i18n/index.js';
+import { listSep, t, tn, N_ } from './i18n/index.js';
 
 export type LineStatus =
   /** Paired with ledger row(s). */
@@ -239,6 +239,78 @@ export function savedMapping(db: DB, issuer: string, last4: string): number | nu
     )
     .get(issuer, last4) as { account_id: number } | undefined;
   return r?.account_id ?? null;
+}
+
+/** The issuer's parser asks for card accounts to be confirmed before anything is written (`autopayOnConfirm`). */
+export function confirmOnly(plan: StatementPlan): boolean {
+  return PARSERS.find((p) => p.id === plan.statement.issuer)?.autopayOnConfirm === true;
+}
+
+/** Whether an account can take a card's lines: a card account in the statement's currency. */
+function validCardAccount(db: DB, id: number | null, currency: string): boolean {
+  if (id === null) return false;
+  return db.prepare(`SELECT 1 FROM accounts WHERE id = ? AND asset_class = 'credit' AND currency = ?`).get(id, currency) !== undefined;
+}
+
+/**
+ * The cards whose account the caller names itself (`accounts`, last4 or '*' ->
+ * account id: the web form's `acct_` fields, the CLI's --account) and the plan
+ * uses, when that is a card account in the statement's currency. Not the
+ * account an upload link brought, not a guess, not an empty 「未對應」.
+ */
+export function namedCards(db: DB, plan: StatementPlan, accounts: Record<string, number>): Set<string> {
+  const out = new Set<string>();
+  for (const c of plan.cards) {
+    const v = accounts[c.last4] ?? accounts['*'];
+    if (v !== undefined && c.accountId === v && validCardAccount(db, v, plan.statement.currency)) out.add(c.last4);
+  }
+  return out;
+}
+
+/**
+ * The cards whose account is confirmed: named by the caller (`named`), or a
+ * mapping a confirmed import remembered that still points at a card account
+ * in the statement's currency. For an issuer that does not ask, every card.
+ */
+export function confirmedCards(db: DB, plan: StatementPlan, named: ReadonlySet<string>): Set<string> {
+  if (!confirmOnly(plan)) return new Set(plan.cards.map((c) => c.last4));
+  return new Set(
+    plan.cards
+      .filter((c) => named.has(c.last4) || (c.source === 'saved' && validCardAccount(db, c.accountId, plan.statement.currency)))
+      .map((c) => c.last4),
+  );
+}
+
+/**
+ * The cards that need an account: those with a line to book (not a payment,
+ * not zero). On a one-card statement every such line is that card's.
+ */
+function cardsNeedingAccount(cards: CardMapping[], lines: Array<{ line: StatementLine }>): CardMapping[] {
+  const booked = lines.filter((p) => p.line.kind !== 'payment' && p.line.amount !== 0n);
+  return cards.filter((c) => booked.some((p) => cards.length === 1 || cardKey(p.line) === c.last4));
+}
+
+/**
+ * For an issuer that asks for confirmation, the cards of the whole statement
+ * that need an account and whose account is not confirmed: an automatic
+ * import (the CLI) adds nothing while any is left.
+ */
+export function unconfirmedCards(db: DB, plan: StatementPlan, named: ReadonlySet<string>): string[] {
+  if (!confirmOnly(plan)) return [];
+  const ok = confirmedCards(db, plan, named);
+  return cardsNeedingAccount(plan.cards, plan.lines).filter((c) => !ok.has(c.last4)).map((c) => c.last4);
+}
+
+/**
+ * For an issuer that asks for confirmation, why the chosen lines cannot be
+ * added yet (a card whose account is not confirmed), or null.
+ */
+export function unconfirmedCommit(db: DB, plan: StatementPlan, take: number[], named: ReadonlySet<string>): string | null {
+  if (!confirmOnly(plan)) return null;
+  const ok = confirmedCards(db, plan, named);
+  const cards = new Set(plan.lines.filter((p) => take.includes(p.line.index)).map((p) => cardKey(p.line)));
+  const missing = plan.cards.filter((c) => (cards.has(c.last4) || (plan.cards.length === 1 && cards.has('*'))) && !ok.has(c.last4)).map((c) => c.last4);
+  return missing.length ? t('末四碼 {cards} 的帳戶還沒確認：先在「卡片 → 帳戶」選好帳戶並按「套用對應」，再新增明細。', { cards: missing.join(listSep()) }) : null;
 }
 
 /** Whether `total` could be an instalment plan one of whose periods is `period` (whole units, remainder first). */
@@ -632,7 +704,8 @@ export function planStatement(db: DB, s: ParsedStatement, opts: PlanOptions = {}
       actual,
       difference: actual - expected,
       afterTicked: actual + ticked,
-      assertable: accountIds.length === 1,
+      // The whole statement's balance is one account's only when every card with lines maps to it.
+      assertable: accountIds.length === 1 && cardsNeedingAccount(cards, lines).every((c) => c.accountId !== null),
     };
   }
 
@@ -648,6 +721,13 @@ export interface CommitOptions {
   /** Line index -> category full name typed or chosen on the page ('' = none). Missing = the suggestion. */
   categories?: Map<number, string>;
   fileName?: string | null;
+  /**
+   * The cards whose account the caller names itself (`namedCards`). For an
+   * issuer that asks for confirmation, nothing is written unless every chosen
+   * line's card is named or has a confirmed mapping, and only those cards'
+   * mappings are remembered.
+   */
+  named?: ReadonlySet<string>;
 }
 
 export interface CommitResult {
@@ -683,6 +763,9 @@ export function commitStatement(db: DB, plan: StatementPlan, opts: CommitOptions
       return { ok: false, error: t('「{text}」已經在帳上（{status}），這次沒有再新增', { text: pl.line.description, status: statementStatus('matched') }) };
     if (!pl.proposal || pl.accountId === null) return { ok: false, error: t('「{text}」不能新增（{why}）', { text: pl.line.description, why: pl.note ?? statementStatus(pl.status) }) };
   }
+  const unconfirmed = unconfirmedCommit(db, plan, [...new Set(opts.take)], opts.named ?? new Set());
+  if (unconfirmed) return { ok: false, error: unconfirmed };
+  const confirmed = confirmedCards(db, plan, opts.named ?? new Set());
   const journal: Journal = { issuer: plan.statement.issuer, closingDate: plan.statement.closingDate, mappings: [], payees: [], lines: [] };
   const accounts = [...new Set(chosen.map((p) => p!.accountId!))];
   let batchId = 0;
@@ -699,7 +782,7 @@ export function commitStatement(db: DB, plan: StatementPlan, opts: CommitOptions
       );
       const now = new Date().toISOString();
       for (const c of plan.cards) {
-        if (c.accountId === null || c.source === 'saved') continue;
+        if (c.accountId === null || c.source === 'saved' || !confirmed.has(c.last4)) continue;
         const prev = db
           .prepare('SELECT account_id, updated_at FROM card_statement_accounts WHERE issuer = ? AND card_last4 = ?')
           .get(plan.statement.issuer, c.last4) as { account_id: number; updated_at: string } | undefined;
@@ -838,6 +921,8 @@ export function formatPlan(plan: StatementPlan): string {
   );
   for (const c of plan.checks) out.push(`${c.ok ? '✓' : '✗'} ` + t('{label}：帳單 {expected}，明細 {actual}', { label: c.label, expected: D.format(c.expected, 0), actual: D.format(c.actual, 0) }));
   for (const w of s.warnings) out.push(`⚠ ${w}`);
+  const unverified = unverifiedNote(s.issuer);
+  if (unverified) out.push(`⚠ ${unverified}`);
   out.push('\n' + t('卡片 → 帳戶'));
   const src = { chosen: N_('指定'), saved: N_('已記住'), guessed: N_('推測'), none: N_('未對應') } as const;
   for (const c of plan.cards)

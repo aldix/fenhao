@@ -33,7 +33,8 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import type { StatementPlan } from './statement-import.js';
 import { addDays } from './statements/text.js';
-import { nextOccurrence, skipBill } from './recurring.js';
+import { nextOccurrence, saveBill, skipBill } from './recurring.js';
+import { t } from './i18n/index.js';
 
 export interface AutopayBill {
   billId: number;
@@ -135,6 +136,38 @@ const change = (bill: AutopayBill, amount: D.Dec, protect: ReadonlySet<number>):
 };
 
 /**
+ * What was transferred into each of `accounts` from a non-card account after
+ * `closing` and up to `last`: scheduled postings and payments entered by hand
+ * alike, so an autopay never asks again for what was already paid (and one
+ * created for the rest keeps the rest when the statement is read again).
+ * Read from the posted rows themselves, not from the schedules as they are
+ * now: a schedule edited since to pay another card must not make what it
+ * already paid disappear. `reached`: the cards a scheduled posting (from_bill)
+ * went to, which shapes the one-card-or-per-card arrangement; a payment by
+ * hand says nothing about how the autopays are arranged.
+ */
+function paidInPeriod(db: DB, closing: string, last: string, accounts: number[]): { credited: Map<number, D.Dec>; reached: Set<number> } {
+  const credited = new Map(accounts.map((id) => [id, D.ZERO]));
+  const reached = new Set<number>();
+  if (!accounts.length) return { credited, reached };
+  for (const r of db
+    .prepare(
+      `SELECT t.to_account_id AS id, COALESCE(SUM(t.transfer_amount), 0) AS n, MAX(t.from_bill IS NOT NULL) AS scheduled
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+        WHERE t.type = 'transfer' AND t.bill_id IS NULL
+          AND t.date > ? AND t.date <= ? AND a.asset_class <> 'credit'
+          AND t.to_account_id IN (${accounts.map(() => '?').join(',')})
+        GROUP BY t.to_account_id`,
+    )
+    .all(closing, last, ...accounts) as Array<{ id: number; n: number; scheduled: number }>)
+  {
+    credited.set(r.id, D.fromMinor(r.n));
+    if (r.scheduled) reached.add(r.id);
+  }
+  return { credited, reached };
+}
+
+/**
  * The autopay change this statement calls for (reads only). protect: schedules
  * not to overwrite (changed elsewhere after an earlier write for this statement).
  */
@@ -178,29 +211,12 @@ export function planAutopay(db: DB, plan: StatementPlan, protect: ReadonlySet<nu
   const twice = due.find((b) => b.payments !== 1 && nextOccurrence(b.date, b.frequency) <= last);
   if (twice) return { kind: 'repeats', bill: twice };
   if (new Set(due.map((b) => b.accountId)).size < due.length) return { kind: 'several', bills: due };
-  // What scheduled payments already put on the statement's cards in the period,
-  // by where each posting actually went: a final instalment, a replaced
-  // schedule's last payment, one posted to the other printed card. A posting
-  // that went to an account the statement does not print settles nothing here.
-  const credited = new Map(accounts.map((id) => [id, D.ZERO]));
-  const reached = new Set<number>();
-  // Read from the posted rows themselves (from_bill set: a scheduled payment),
-  // not from the schedules as they are now: a schedule edited since to pay
-  // another card must not make what it already paid disappear.
-  for (const r of db
-    .prepare(
-      `SELECT t.to_account_id AS id, COALESCE(SUM(t.transfer_amount), 0) AS n
-         FROM transactions t JOIN accounts a ON a.id = t.account_id
-        WHERE t.type = 'transfer' AND t.from_bill IS NOT NULL AND t.bill_id IS NULL
-          AND t.date > ? AND t.date <= ? AND a.asset_class <> 'credit'
-          AND t.to_account_id IN (${accounts.map(() => '?').join(',')})
-        GROUP BY t.to_account_id`,
-    )
-    .all(s.closingDate, last, ...accounts) as Array<{ id: number; n: number }>)
-  {
-    credited.set(r.id, D.fromMinor(r.n));
-    reached.add(r.id);
-  }
+  // What payments already put on the statement's cards in the period, by where
+  // each one actually went: a final instalment, a replaced schedule's last
+  // payment, one posted to the other printed card, a payment entered by hand.
+  // A payment that went to an account the statement does not print settles
+  // nothing here. `reached`: cards a scheduled payment reached (below).
+  const { credited, reached } = paidInPeriod(db, s.closingDate, last, accounts);
   const paidTotal = [...credited.values()].reduce((a, v) => a + v, D.ZERO);
   // Autopays into one card only: that one pays the whole statement, whatever the
   // rows say -- less what was already paid in the period. A card a scheduled
@@ -368,4 +384,128 @@ export function protectedBills(kept: Array<{ billId: number }> | undefined): Set
 /** For the staged metadata (JSON): amounts as strings. */
 export function autopayToJson(r: AutopayResult): unknown {
   return JSON.parse(JSON.stringify(r, (_k, v) => (typeof v === 'bigint' ? D.toString(v, 2) : v)));
+}
+
+/**
+ * A new autopay for a statement whose cards have none: one monthly transfer
+ * from a bank account into one card account, first due on the statement's
+ * due date, for what is still owed. One schedule pays the whole statement
+ * (planAutopay's one-card rule then carries 本期應繳 into it every month).
+ *
+ * Offered only when planAutopay finds no schedule into any printed card, the
+ * totals check out, every card's account is confirmed (`confirmed`: named on
+ * the page or remembered by a confirmed import -- never a guess or the upload
+ * link, which could be the wrong card), the statement prints a due date, and
+ * something is still owed after what was already transferred into those
+ * cards in the period (a payment made by hand would otherwise be paid twice).
+ */
+export interface AutopayOffer {
+  cards: Array<{ last4: string; accountId: number; account: string }>;
+  /** Bank accounts in the statement's currency that may pay. */
+  payers: Array<{ id: number; name: string }>;
+  /** The account that last paid one of these cards (or another card of the issuer), if any. */
+  from: number | null;
+  date: string;
+  /** 本期應繳 less what was already transferred into the cards in the period. */
+  amount: D.Dec;
+  paid: D.Dec;
+}
+
+export type AutopayOfferResult =
+  | { kind: 'offer'; offer: AutopayOffer }
+  | { kind: 'unconfirmed' }
+  | { kind: 'nodue' }
+  | { kind: 'paid'; paid: D.Dec }
+  /** A schedule the updater cannot use (funded in another currency) already pays a card. */
+  | { kind: 'exists'; bills: Array<{ date: string; from: string; to: string }> };
+
+/** The new-autopay offer for this statement, or null when it already has a schedule (or cannot be read). */
+export function autopayOffer(db: DB, plan: StatementPlan, confirmed: ReadonlySet<string>): AutopayOfferResult | null {
+  if (planAutopay(db, plan).kind !== 'none') return null;
+  const s = plan.statement;
+  if (s.closingBalance <= 0n) return null;
+  // Confirmed, and still an open card account in the statement's currency: a remembered
+  // mapping may point at an account reclassified or closed since.
+  const isCard = db.prepare(`SELECT 1 FROM accounts WHERE id = ? AND asset_class = 'credit' AND currency = ? AND is_closed = 0`);
+  if (plan.cards.some((c) => c.accountId === null || !confirmed.has(c.last4) || isCard.get(c.accountId, s.currency) === undefined)) return { kind: 'unconfirmed' };
+  const cards: AutopayOffer['cards'] = [];
+  for (const c of plan.cards)
+    if (!cards.some((x) => x.accountId === c.accountId)) cards.push({ last4: c.last4, accountId: c.accountId!, account: c.account ?? String(c.accountId) });
+  const ids = cards.map((c) => c.accountId);
+  const marks = ids.map(() => '?').join(',');
+  // planAutopay only sees schedules it could update (funded in the statement's currency):
+  // one funded in another currency still pays the card, and a second would pay it twice.
+  const other = db
+    .prepare(
+      `SELECT b.next_date AS date, a.name AS "from", ta.name AS "to"
+         FROM bills b JOIN transactions t ON t.bill_id = b.id
+         JOIN accounts a ON a.id = t.account_id JOIN accounts ta ON ta.id = t.to_account_id
+        WHERE t.type = 'transfer' AND t.to_account_id IN (${marks})
+          AND (b.number_of_payments IS NULL OR b.number_of_payments > 0)
+        ORDER BY b.next_date, b.id`,
+    )
+    .all(...ids) as Array<{ date: string; from: string; to: string }>;
+  if (other.length) return { kind: 'exists', bills: other };
+  if (!s.dueDate) return { kind: 'nodue' };
+  const last = addDays(s.dueDate, 7);
+  const paid = [...paidInPeriod(db, s.closingDate, last, ids).credited.values()].reduce((a, v) => a + v, D.ZERO);
+  const amount = s.closingBalance - paid;
+  if (amount <= 0n) return { kind: 'paid', paid };
+  const payers = db
+    .prepare(`SELECT id, name FROM accounts WHERE asset_class = 'cash' AND currency = ? AND is_closed = 0 ORDER BY name`)
+    .all(s.currency) as Array<{ id: number; name: string }>;
+  const lastPayer = (where: string, ...args: unknown[]) =>
+    (
+      db
+        .prepare(
+          `SELECT t.account_id AS id FROM transactions t JOIN accounts a ON a.id = t.account_id
+            WHERE t.type = 'transfer' AND t.bill_id IS NULL AND a.asset_class = 'cash' AND a.currency = ? AND a.is_closed = 0
+              AND ${where}
+            ORDER BY t.date DESC, t.id DESC LIMIT 1`,
+        )
+        .get(s.currency, ...args) as { id: number } | undefined
+    )?.id ?? null;
+  const from =
+    lastPayer(`t.to_account_id IN (${marks})`, ...ids) ??
+    lastPayer('t.to_account_id IN (SELECT account_id FROM card_statement_accounts WHERE issuer = ?)', s.issuer);
+  return { kind: 'offer', offer: { cards, payers, from, date: s.dueDate, amount, paid } };
+}
+
+/**
+ * Create the offered autopay: `card` and `from` must be among the offer's
+ * cards and payers, checked again here against the ledger as it is now.
+ */
+export function createAutopay(
+  db: DB,
+  plan: StatementPlan,
+  confirmed: ReadonlySet<string>,
+  input: { card: number; from: number },
+): { ok: true; id: number; date: string; amount: D.Dec } | { ok: false; error: string } {
+  let out: { ok: true; id: number; date: string; amount: D.Dec } | { ok: false; error: string } = { ok: false, error: '' };
+  db.transaction(() => {
+    const r = autopayOffer(db, plan, confirmed);
+    if (!r) return void (out = { ok: false, error: t('這份帳單的卡已經有自扣（或帳單合計對不上），沒有新建') });
+    if (r.kind === 'unconfirmed') return void (out = { ok: false, error: t('卡片的帳戶還沒確認：先在「卡片對應的帳戶」選好並按「套用對應」') });
+    if (r.kind === 'exists') return void (out = { ok: false, error: t('這張卡已經有轉入它的週期收支，沒有新建') });
+    if (r.kind === 'nodue') return void (out = { ok: false, error: t('帳單上沒有繳款截止日，請到週期收支手動新增') });
+    if (r.kind === 'paid') return void (out = { ok: false, error: t('這期已經轉入 {paid}，沒有要扣的', { paid: D.toString(r.paid, 0) }) });
+    const o = r.offer;
+    const card = o.cards.find((c) => c.accountId === input.card);
+    if (!card) return void (out = { ok: false, error: t('要繳的卡不在這份帳單上') });
+    if (!o.payers.some((p) => p.id === input.from)) return void (out = { ok: false, error: t('請選擇扣款的銀行帳戶') });
+    const saved = saveBill(db, {
+      type: 'transfer',
+      accountId: input.from,
+      toAccountId: card.accountId,
+      amount: D.toString(o.amount, 2),
+      nextDate: o.date,
+      frequency: 'monthly',
+      // The bank debits it by itself: an autopay, not a payment to make by hand.
+      automatic: true,
+      comment: t('{issuer}信用卡自扣（從帳單建立）', { issuer: t(plan.statement.issuerName) }),
+    });
+    if (!saved.ok || !saved.id) throw new Error(saved.error ?? 'saveBill');
+    out = { ok: true, id: saved.id, date: o.date, amount: o.amount };
+  })();
+  return out;
 }

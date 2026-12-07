@@ -143,5 +143,22 @@
   "自扣金額照這個對應更新；新增明細時會記住對應，下次同一張卡直接套用": "The autopay follows this mapping; adding lines remembers it, and the same card gets it next time",
   "{date} 的自扣（{from} → {to}）在這份帳單寫入之後又在別處改過，沒有覆寫成 {amount}：請到{recurring}確認。": "The {date} autopay ({from} → {to}) was changed elsewhere after this statement wrote it, so it was not overwritten with {amount}: check it under {recurring}.",
   "{account} 欠 {owed}（這期已轉入 {paid}）": "{account} owes {owed} ({paid} paid in this period)",
-  "{cards}：這期已轉入的比帳單上這張卡的金額多，多出來的不知道該抵哪張卡，各卡的自扣都沒有自動改：請到{recurring}照帳單改。": "{cards}: more was paid to this card in this period than the statement shows for it, and which card the excess belongs to cannot be told, so none of the cards' autopays were changed: update them under {recurring} from the statement."
+  "{cards}：這期已轉入的比帳單上這張卡的金額多，多出來的不知道該抵哪張卡，各卡的自扣都沒有自動改：請到{recurring}照帳單改。": "{cards}: more was paid to this card in this period than the statement shows for it, and which card the excess belongs to cannot be told, so none of the cards' autopays were changed: update them under {recurring} from the statement.",
+  "{to} 這期欠 {amount}，不會扣款：按「套用對應」時會跳過 {date} 那期自扣（{from} → {to}）；新增明細不會動自扣。": "{to} owes {amount} this period, so nothing will be debited: “Apply mapping” skips the {date} autopay ({from} → {to}); adding lines leaves the autopay alone.",
+  "按「套用對應」時，會把 {date} 的自扣（{from} → {to}）從 {previous} 改成 {amount}；新增明細不會動自扣。": "“Apply mapping” changes the {date} autopay ({from} → {to}) from {previous} to {amount}; adding lines leaves the autopay alone.",
+  "卡片對應好、按「套用對應」之後，自扣金額會跟著本期應繳更新；新增明細不會動自扣。": "Once each card has an account, “Apply mapping” sets the autopay to the amount due; adding lines leaves the autopay alone.",
+  "預覽：末四碼 {cards} 的帳戶還沒確認。先在「卡片 → 帳戶」選好帳戶並按「套用對應」，才能新增明細。": "Preview: the account for the card ending {cards} is not confirmed yet. Choose it under “Card → account” and press “Apply mapping” to add lines.",
+  "卡片帳戶還沒確認，這裡只是試算：先在「卡片 → 帳戶」選好帳戶並按「套用對應」，才能記成餘額核對。": "The card accounts are not confirmed yet, so this is only a preview: choose the accounts under “Card → account” and press “Apply mapping” before saving it as a balance assertion.",
+  "要建立自扣，先在「卡片對應的帳戶」選好每張卡的帳戶並按「套用對應」（或新增明細時一併記住）。": "To create an autopay, first choose every card's account under Card accounts and press Apply mapping (adding lines remembers it too).",
+  "帳單上沒有繳款截止日，要自扣請到{recurring}手動新增。": "The statement prints no due date; to set up an autopay, add it under {recurring} by hand.",
+  "這期已經轉入 {paid}，不用再扣；下期要自扣可到{recurring}新增。": "{paid} was already transferred this period, so nothing is left to debit; add an autopay for later periods under {recurring}.",
+  "從（扣款帳戶）": "From (account debited)",
+  "（請選擇）": "(choose)",
+  "繳到": "Pays",
+  "建立自扣": "Create autopay",
+  "每月一次，第一期 {date}，金額 {amount}（本期應繳扣掉這期已轉入的 {paid}）；之後每份帳單會照本期應繳更新，可在{recurring}修改。": "Monthly, first on {date}, for {amount} (amount due less {paid} already transferred this period); each later statement updates it to its amount due, and you can change it under {recurring}.",
+  "每月一次，第一期 {date}，金額 {amount}（本期應繳）；之後每份帳單會照本期應繳更新，可在{recurring}修改。": "Monthly, first on {date}, for {amount} (the amount due); each later statement updates it to its amount due, and you can change it under {recurring}.",
+  "一筆自扣繳整張帳單。": "One autopay pays the whole statement.",
+  "已建立自扣：{date} 起每月一次，第一期 {amount}。可到<a href=\"/recurring\">週期收支</a>修改或過帳。": "Autopay created: monthly from {date}, first for {amount}. Change or post it under <a href=\"/recurring\">Recurring bills</a>.",
+  "不過已經有轉入這張卡的週期收支（{list}），它的金額不會跟著帳單自動更新，也不會再建一筆：請到{recurring}照帳單改。": "But a recurring bill already pays this card ({list}); its amount does not follow the statement, and no second one is created: change it under {recurring} to match the statement."
 }
