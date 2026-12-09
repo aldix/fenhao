@@ -35,7 +35,7 @@ import { listSep, t, tc, tn } from '../i18n/index.js';
 
 const money = (d: D.Dec): string => D.format(d, 0);
 
-function table(head: string[], rows: string[][], aligns: string[] = []): string {
+export function table(head: string[], rows: string[][], aligns: string[] = []): string {
   return (
     '<div class="wrap"><table><thead><tr>' +
     head.map((h, i) => `<th class="${aligns[i] === 'r' ? 'num' : ''}">${esc(h)}</th>`).join('') +

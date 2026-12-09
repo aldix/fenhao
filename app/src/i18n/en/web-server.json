@@ -44,5 +44,11 @@
   "（少於 8 個字，建議換一組：npm run passcode）": " (shorter than 8 characters; consider a new one: npm run passcode)",
   "未設通行碼（只有本機，所以不需要）": "No passcode (only this machine can connect, so none is needed)",
   "讀不了這份成交回報：{msg}": "Cannot read this trade report: {msg}",
-  "這是券商的成交回報，不是信用卡帳單：請到「匯入」頁的永豐金證券區塊上傳": "This is a broker trade report, not a card statement: upload it in the SinoPac Securities section of the Import page"
+  "這是券商的成交回報，不是信用卡帳單：請到「匯入」頁的永豐金證券區塊上傳": "This is a broker trade report, not a card statement: upload it in the SinoPac Securities section of the Import page",
+  "集保存摺核對": "TDCC passbook check",
+  "兩份都是{kind}：請上傳一份庫存資料、一份登摺資料": "Both files are {kind}: upload one holdings file and one movements file",
+  "庫存資料": "holdings",
+  "登摺資料": "movements",
+  "第 {n} 份檔案讀不了：{msg}": "Cannot read file {n}: {msg}",
+  "不是集保存摺，或檔案損壞": "Not a TDCC passbook, or the file is damaged"
 }

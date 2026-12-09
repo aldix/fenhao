@@ -28,9 +28,16 @@ export class PdfPasswordError extends Error {
   }
 }
 
-/** The PDF's text (`-layout`), or a PdfPasswordError / a plain error that names no argument. */
-export function pdfText(path: string, password?: string | null): string {
-  const args = password ? ['-upw', password, '-layout', path, '-'] : ['-layout', path, '-'];
+/**
+ * The PDF's text, or a PdfPasswordError / a plain error that names no argument.
+ * `layout` is pdftotext's column-preserving text; `bbox` is its HTML word list
+ * with each word's box, for files whose layout text a watermark scrambles.
+ */
+export type PdfMode = 'layout' | 'bbox';
+
+export function pdfText(path: string, password?: string | null, mode: PdfMode = 'layout'): string {
+  const flag = mode === 'bbox' ? '-bbox' : '-layout';
+  const args = password ? ['-upw', password, flag, path, '-'] : [flag, path, '-'];
   try {
     return execFileSync(pdftotextPath(), args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
@@ -73,15 +80,19 @@ export function passwordFiles(): string[] {
  * each password file. Says which password file worked (its name only) so the
  * page can show it; the typed password is used for this call and forgotten.
  */
-export function readPdfWithPasswords(path: string, typed?: string | null): { text: string; via: 'none' | 'typed' | string } {
+export function readPdfWithPasswords(
+  path: string,
+  typed?: string | null,
+  mode: PdfMode = 'layout',
+): { text: string; via: 'none' | 'typed' | string } {
   try {
-    return { text: pdfText(path), via: 'none' };
+    return { text: pdfText(path, null, mode), via: 'none' };
   } catch (e) {
     if (!(e instanceof PdfPasswordError)) throw e;
   }
   if (typed) {
     try {
-      return { text: pdfText(path, typed), via: 'typed' };
+      return { text: pdfText(path, typed, mode), via: 'typed' };
     } catch (e) {
       if (!(e instanceof PdfPasswordError)) throw e;
     }
@@ -90,7 +101,7 @@ export function readPdfWithPasswords(path: string, typed?: string | null): { tex
     const pw = readFileSync(f, 'utf8').replace(/[\r\n]/g, '');
     if (!pw) continue;
     try {
-      return { text: pdfText(path, pw), via: f.slice(f.lastIndexOf('/') + 1) };
+      return { text: pdfText(path, pw, mode), via: f.slice(f.lastIndexOf('/') + 1) };
     } catch (e) {
       if (!(e instanceof PdfPasswordError)) throw e;
     }

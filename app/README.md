@@ -329,6 +329,14 @@ preview, commit:
 - **Limits**: no transfers (one side only), one currency per file (the account's), no split
   rows, no investment trades. 5 MB per file.
 
+### TDCC passbook check
+
+`tdcc.ts` (parse, self-check, reconcile), `web/tdcc-page.ts` (`/import/tdcc`), CLI
+`npm run tdcc`. Read-only: it compares the TDCC e-passbook's holdings and movements with
+the ledger and writes nothing. The PDFs are read as `pdftotext -bbox` word boxes because a
+watermark scrambles the layout text; a file that fails its own arithmetic is refused whole.
+Method: [docs/tdcc-passbook.md](../docs/tdcc-passbook.md).
+
 ### Card statements
 
 `statements/` (one parser per issuer behind `StatementParser`, registry in

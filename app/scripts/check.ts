@@ -3781,6 +3781,7 @@ async function main(): Promise<void> {
     await bookImport(home, base);
     await statementImport(home, env, base);
     await (await import('./check-statement-story.js')).checkStatementStory(base);
+    await (await import('./check-tdcc.js')).checkTdcc(home, APP, env, base);
     run('static demo (root and subpath)', tsx, ['scripts/export-static-demo.ts', '--check'], env);
     await (await import('./check-static-interrupt.js')).checkStaticInterrupt(env);
     await migrations(home);

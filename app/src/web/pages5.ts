@@ -359,7 +359,11 @@ export function importPage(db: DB, q: URLSearchParams): string {
     t('信用卡帳單'),
     `<p>${t('{issuers}的信用卡帳單 PDF（有密碼的也可以）：逐筆跟帳上比對，已經記過的不重複，沒記的勾選後新增，最後核對結帳日的餘額，可以記成餘額核對。整批可撤銷。', { issuers: STATEMENT_ISSUERS() })}</p><p><a href="/import/statement"><button type="button" class="primary">${t('匯入帳單')}</button></a></p>`,
   );
-  if (!file) return `<h1>${t('匯入')}</h1><p class="sub">${t('信用卡帳單、銀行／信用卡 CSV、QIF／GnuCash 整本帳，以及券商成交回報 → 買賣、T+2 交割、新股票的帳戶，一次寫好')}</p>${msg}${statement}${csv}${book}${list}`;
+  const tdcc = card(
+    t('集保存摺核對'),
+    `<p>${t('集保 e 存摺的庫存資料和登摺資料 PDF：每支股票的股數、每筆買賣跟帳上核對，列出不符和帳上沒記的。只核對，不寫入。')}</p><p><a href="/import/tdcc"><button type="button">${t('核對存摺')}</button></a></p>`,
+  );
+  if (!file) return `<h1>${t('匯入')}</h1><p class="sub">${t('信用卡帳單、銀行／信用卡 CSV、QIF／GnuCash 整本帳，以及券商成交回報 → 買賣、T+2 交割、新股票的帳戶，一次寫好')}</p>${msg}${statement}${csv}${book}${list}${tdcc}`;
 
   let plan: ReturnType<typeof planSinopac>;
   try {

@@ -227,6 +227,7 @@ docker compose logs fenhao           # 第一次啟動時自動產生的通行�
 | Quicken／MS Money（QIF） | 同一頁，或 `npm run import -- --format qif file.qif` | 各種帳戶、分類、拆帳、轉帳、投資動作、報價 | 逐一核對每個帳戶與持股 |
 | AceMoney | `tools/convert.py` + `npm run setup` | 全部，包含投資與週期帳單 | 每個餘額對 AceMoney 自己印出的清單 |
 | 永豐金證券成交回報（PDF） | 「匯入」頁 | 成交、T+2 交割、新標的 | 回報上的庫存對帳本 |
+| 集保 e 存摺（庫存資料、登摺資料 PDF） | 「集保存摺核對」頁，或 `npm run tdcc -- 庫存.pdf 登摺.pdf` | 不寫入，只核對 | 庫存市值加總等於印的累計市值、每支證券異動餘額前後接得上；逐支核對股數、逐筆核對買賣 |
 | 分毫的 JSON 匯出檔 | `npm run import-json` | 整本帳 | 匯出檔帶著的對帳基準 |
 
 各種來源的逐步說明見 [docs/migrating.md](docs/migrating.md)（英文）。

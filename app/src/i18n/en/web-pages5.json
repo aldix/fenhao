@@ -233,5 +233,8 @@
   "上傳並預覽": "Upload and preview",
   "檔案會存進 $LEDGER_HOME/export/（用 export/password 解密），按下入帳前不會寫進帳本": "The file is saved in $LEDGER_HOME/export/ (decrypted with export/password); nothing is written to the ledger until you record it",
   "<code>$LEDGER_HOME/export/</code> 裡沒有成交回報。上傳一份，或把 PDF 存進去就會出現在這裡。": "No trade confirmations in <code>$LEDGER_HOME/export/</code>. Upload one, or save the PDFs there and they show up here.",
-  "上傳，或把 PDF 放進 $LEDGER_HOME/export/ 資料夾": "Upload, or put the PDF in the $LEDGER_HOME/export/ folder"
+  "上傳，或把 PDF 放進 $LEDGER_HOME/export/ 資料夾": "Upload, or put the PDF in the $LEDGER_HOME/export/ folder",
+  "集保存摺核對": "TDCC passbook check",
+  "集保 e 存摺的庫存資料和登摺資料 PDF：每支股票的股數、每筆買賣跟帳上核對，列出不符和帳上沒記的。只核對，不寫入。": "The TDCC e-passbook's holdings and movements PDFs: each stock's share count and each trade checked against the ledger, listing what differs and what the ledger lacks. Checks only, writes nothing.",
+  "核對存摺": "Check passbook"
 }

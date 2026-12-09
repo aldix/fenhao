@@ -36,6 +36,7 @@
     "cards": "tsx src/cli.ts cards",
     "reconcile": "tsx src/cli.ts reconcile",
     "statement": "tsx src/cli.ts statement",
+    "tdcc": "tsx src/cli.ts tdcc",
     "dev": "tsx watch src/web/server.ts",
     "start": "tsx src/web/server.ts",
     "backup": "tsx src/cli.ts backup",

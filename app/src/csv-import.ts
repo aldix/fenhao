@@ -788,11 +788,13 @@ export function mappingToParams(m: CsvMapping): Array<[string, string]> {
 
 const STAGE_TTL_MS = 24 * 3600_000;
 
+export type StageKind = 'csv' | 'book' | 'statement' | 'tdcc';
+
 function stageDir(): string {
   return join(ledgerHome(), 'import');
 }
 
-export function stageUpload(bytes: Uint8Array, filename: string, ext: 'csv' | 'book' | 'statement' = 'csv'): string {
+export function stageUpload(bytes: Uint8Array, filename: string, ext: StageKind = 'csv'): string {
   const dir = stageDir();
   mkdirSync(dir, { recursive: true });
   // Leftovers from previews that were never committed.
@@ -810,7 +812,7 @@ export function stageUpload(bytes: Uint8Array, filename: string, ext: 'csv' | 'b
   return id;
 }
 
-export function readStaged(id: string, ext: 'csv' | 'book' | 'statement' = 'csv'): { bytes: Buffer; filename: string } | null {
+export function readStaged(id: string, ext: StageKind = 'csv'): { bytes: Buffer; filename: string } | null {
   if (!/^[0-9a-f]{16}$/.test(id)) return null;
   const p = join(stageDir(), `${id}.${ext}`);
   if (!existsSync(p)) return null;
@@ -838,7 +840,7 @@ export function writeStagedMeta(id: string, meta: object): void {
   writeFileSync(join(stageDir(), `${id}.json`), JSON.stringify(meta), { mode: 0o600 });
 }
 
-export function dropStaged(id: string, ext: 'csv' | 'book' | 'statement' = 'csv'): void {
+export function dropStaged(id: string, ext: StageKind = 'csv'): void {
   if (!/^[0-9a-f]{16}$/.test(id)) return;
   rmSync(join(stageDir(), `${id}.${ext}`), { force: true });
   rmSync(join(stageDir(), `${id}.json`), { force: true });

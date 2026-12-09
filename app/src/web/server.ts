@@ -109,6 +109,9 @@ import { jobBanner, jobState, lastRefreshLabel, startRefresh } from './jobs.js';
 import { blockNetworkIfOffline } from '../offline.js';
 import { csvImportPage } from './csv-page.js';
 import { autopayConfirmed, explicitCards, loadPlan, statementImportPage, syncStagedAutopay } from './statement-page.js';
+import { tdccPage, type StagedPassbooks } from './tdcc-page.js';
+import { PassbookError, passbookFromBytes } from '../tdcc.js';
+import { PdfPasswordError } from '../pdf.js';
 import { createAutopay } from '../autopay.js';
 import * as D from '../decimal.js';
 import type { ParsedStatement } from '../statements/types.js';
@@ -178,6 +181,7 @@ const ROUTES: Record<string, { title: string; render: Handler }> = {
   '/import/csv': { title: N_('匯入 CSV'), render: (db, q) => csvImportPage(db, q) },
   '/import/book': { title: N_('匯入 QIF／GnuCash'), render: (db, q) => bookImportPage(db, q) },
   '/import/statement': { title: N_('匯入信用卡帳單'), render: (db, q) => statementImportPage(db, q) },
+  '/import/tdcc': { title: N_('集保存摺核對'), render: (db, q) => tdccPage(db, q) },
   '/export': { title: N_('匯出'), render: (db) => exportPage(db) },
   '/agents': { title: N_('AI 代理'), render: (db, q) => agentsPage(db, q) },
   '/anomalies': { title: N_('異常偵測'), render: (db, q) => anomaliesPage(db, q) },
@@ -918,6 +922,49 @@ async function handleStatementUpload(req: import('node:http').IncomingMessage, r
 }
 
 /**
+ * TDCC passbook PDFs (one or two: holdings and/or movements). Each is read
+ * once -- decrypted in a temporary directory that is deleted at once -- and
+ * only the parsed rows are staged for the page, which checks them against the
+ * ledger. Nothing is written to the ledger.
+ */
+async function handleTdccUpload(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse): Promise<void> {
+  let body: Buffer;
+  try {
+    body = await readRaw(req, 2 * MAX_STATEMENT_BYTES + 64 * 1024);
+  } catch (e) {
+    if (e instanceof UploadTooLarge) return tooLarge(req, res);
+    throw e;
+  }
+  const back = (msg: string) => redirect(res, `/import/tdcc?error=${encodeURIComponent(msg)}`);
+  let parts: ReturnType<typeof parseMultipart>;
+  try {
+    parts = parseMultipart(req.headers['content-type'], body);
+  } catch (e) {
+    return back(e instanceof Error ? e.message : String(e));
+  }
+  const files = ['file_a', 'file_b'].map((k) => parts.files.get(k)).filter((f): f is { filename: string; data: Buffer } => !!f && f.data.length > 0);
+  if (!files.length) return back(t('沒有選擇檔案'));
+  if (files.some((f) => f.data.length > MAX_STATEMENT_BYTES)) return tooLarge(req, res);
+  const books: StagedPassbooks = {};
+  for (const [i, f] of files.entries()) {
+    try {
+      const pb = passbookFromBytes(f.data, parts.fields.get('password') || null);
+      if (books[pb.kind]) return back(t('兩份都是{kind}：請上傳一份庫存資料、一份登摺資料', { kind: pb.kind === 'holdings' ? t('庫存資料') : t('登摺資料') }));
+      books[pb.kind] = pb;
+    } catch (e) {
+      // The file's position, not its name: the message goes into the redirect URL and the access
+      // log, and a passbook export's name carries the account number.
+      // Only messages known to carry no file content go through: the parser's (positions only)
+      // and the password one. Anything else -- a decimal parse, poppler -- may quote the file.
+      const known = e instanceof PassbookError || e instanceof PdfPasswordError;
+      return back(t('第 {n} 份檔案讀不了：{msg}', { n: i + 1, msg: known ? (e as Error).message : t('不是集保存摺，或檔案損壞') }));
+    }
+  }
+  const staged = stageUpload(Buffer.from(JSON.stringify(books), 'utf8'), files.map((f) => f.filename).join(', '), 'tdcc');
+  redirect(res, `/import/tdcc?s=${staged}`);
+}
+
+/**
  * A SinoPac trade report picked on /import: saved into the export folder under
  * its trade date (saveSinopacReport reads it first), then the usual preview.
  */
@@ -1152,6 +1199,10 @@ export function start(port = Number(process.env.PORT ?? 4321)): void {
       }
       if (url.pathname === '/import/statement/upload') {
         handleStatementUpload(req, res).catch((e) => failed(req, res, e));
+        return;
+      }
+      if (url.pathname === '/import/tdcc/upload') {
+        handleTdccUpload(req, res).catch((e) => failed(req, res, e));
         return;
       }
       if (url.pathname === '/import/sinopac/upload') {

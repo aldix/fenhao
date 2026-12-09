@@ -74,7 +74,9 @@ instance and is never committed.
   with the file, re-import = duplicates, undo byte for byte, the web flow), the card-statement
   importer (synthetic statements from `scripts/statement-fixtures.ts`, one per issuer: lines add
   up to the statement's totals; the reconciling matcher, commit, undo byte for byte, the
-  balance offer, the web flow), the configuration editors (loans, property,
+  balance offer, the web flow), the TDCC passbook check (word-box fixtures from
+  `scripts/tdcc-fixtures.ts` under a fake watermark: tampered files refused whole, holdings and
+  movements reconciled, CLI and web flow read-only), the configuration editors (loans, property,
   policies, pension, bonds, structured notes, manual prices: seed path vs web forms), schema migrations (stamp, pre-migration
   backup, refusals, rollback, an older JSON dump migrated on restore), and the export round trip
   (JSON restored into an empty ledger must pass the baseline; the Beancount file must pass

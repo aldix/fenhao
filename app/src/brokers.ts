@@ -206,7 +206,8 @@ export interface Plan {
   inventory: Array<{ code: string; name: string; broker: string; ledger: string; ok: boolean }>;
 }
 
-function sharesBySecurity(db: DB, asOf: string): Map<number, D.Dec> {
+/** Shares per security on `asOf`, all accounts together: buys and share credits in, sells and debits out. */
+export function sharesBySecurity(db: DB, asOf: string): Map<number, D.Dec> {
   const out = new Map<number, D.Dec>();
   const sign: Record<string, number> = { buy: 1, add_shares: 1, sell: -1, remove_shares: -1 };
   for (const r of db

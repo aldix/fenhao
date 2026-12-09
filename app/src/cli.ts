@@ -705,6 +705,36 @@ async function main(): Promise<void> {
       db.close();
       break;
     }
+    case 'tdcc': {
+      // npm run tdcc -- FILE [FILE] [--password-file F]   (read-only: compares, writes nothing)
+      const T = await import('./tdcc.js');
+      const files = rest.filter((r, i) => !r.startsWith('-') && rest[i - 1] !== '--password-file');
+      if (!files.length) {
+        console.error(t('用法: npm run tdcc -- <集保存摺.pdf> [第二份.pdf] [--password-file 檔案]'));
+        process.exitCode = 1;
+        break;
+      }
+      const pwFile = flagValue(rest, '--password-file');
+      // The password is read here and handed to pdftotext; it is never printed.
+      const password = pwFile ? readFileSync(pwFile, 'utf8').replace(/[\r\n]/g, '') : null;
+      const books: import('./tdcc.js').Passbook[] = [];
+      try {
+        for (const f of files) books.push(T.passbookFromBytes(readFileSync(f), password));
+      } catch (e) {
+        console.error(`✗ ${e instanceof Error ? e.message : String(e)}`);
+        process.exitCode = 1;
+        break;
+      }
+      const db = open();
+      try {
+        const r = T.formatPassbookCheck(db, books);
+        console.log(r.text);
+        if (!r.ok) process.exitCode = 1;
+      } finally {
+        db.close();
+      }
+      break;
+    }
     case 'statement': {
       // npm run statement -- FILE [--account ID | --account LAST4=ID]... [--password-file F] [--slack N] [--dry-run]
       // npm run statement -- --undo BATCH
