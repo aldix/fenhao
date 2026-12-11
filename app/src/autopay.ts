@@ -34,7 +34,7 @@ import * as D from './decimal.js';
 import type { StatementPlan } from './statement-import.js';
 import { addDays } from './statements/text.js';
 import { nextOccurrence, saveBill, skipBill } from './recurring.js';
-import { t } from './i18n/index.js';
+import { listSep, t } from './i18n/index.js';
 
 export interface AutopayBill {
   billId: number;
@@ -508,4 +508,59 @@ export function createAutopay(
     out = { ok: true, id: saved.id, date: o.date, amount: o.amount };
   })();
   return out;
+}
+
+/**
+ * planAutopay's or applyAutopay's result as plain text, for the CLI: what was
+ * changed (`applied`), or what a run without --dry-run would change. Anything
+ * the planner holds back is named with its reason; the decision itself is
+ * planAutopay's alone.
+ */
+export function formatAutopay(r: AutopayResult, due: D.Dec, dryRun: boolean): string {
+  const m = (d: D.Dec) => D.format(d, 0);
+  const name = (b: AutopayBill) => ({ date: b.date, from: b.from, to: b.to });
+  const cards = (cs: Array<{ account: string; owed: D.Dec; paid: D.Dec }>) =>
+    cs.map((c) => (c.paid > 0n ? t('{account} 欠 {owed}（這期已轉入 {paid}）', { account: c.account, owed: m(c.owed), paid: m(c.paid) }) : `${c.account} ${m(c.owed)}`)).join(listSep());
+  const held = (why: string) => t('自扣沒有自動改：{why}。請到週期收支照帳單改。', { why });
+  switch (r.kind) {
+    case 'change':
+      return r.changes
+        .map((c) => {
+          const v = { ...name(c.bill), previous: m(c.bill.amount), amount: m(c.amount) };
+          if (c.action === 'same') return t('{date} 的自扣（{from} → {to}）已經是 {amount}，不用改。', v);
+          if (c.action === 'held') return held(t('{date} 的自扣（{from} → {to}）在別處改過', v));
+          if (c.action === 'skip')
+            return dryRun || !r.applied
+              ? t('{to} 這期欠 {amount}，不會扣款：不加 --dry-run 時會跳過 {date} 那期自扣（{from} → {to}）。', v)
+              : t('{to} 這期欠 {amount}，不會扣款：已跳過 {date} 那期自扣（{from} → {to}）。', v);
+          return dryRun || !r.applied
+            ? t('不加 --dry-run 時，會把 {date} 的自扣（{from} → {to}）從 {previous} 改成 {amount}。', v)
+            : t('已把 {date} 的自扣（{from} → {to}）從 {previous} 改成 {amount}。', v);
+        })
+        .join('\n');
+    case 'unverified':
+      return held(t('帳單合計對不上'));
+    case 'unmapped':
+      return t('卡片還沒對應到帳戶，自扣沒有更新：用 --account 指定。');
+    case 'none':
+      return t('沒有轉入這張卡的週期收支（自扣），沒有要更新的。');
+    case 'posted':
+      return t('{to} 的自扣下一期是 {date}，這期應該已經過帳，沒有改。', name(r.bill));
+    case 'overdue':
+      return held(t('{to} 的自扣 {date} 那期還沒過帳（比這份帳單早）', name(r.bill)));
+    case 'repeats':
+      return held(t('{to} 的自扣在這期會扣兩次以上', name(r.bill)));
+    case 'several':
+      return held(t('同一張卡有兩筆以上的自扣落在這期'));
+    case 'unsplit':
+      return held(
+        r.reason === 'warnings'
+          ? t('帳單有讀不進來的明細列，各卡的金額分不準')
+          : t('各卡明細合計 {owed}，跟本期應繳 {due} 不一樣', { owed: m(r.owed), due: m(due) }),
+      );
+    case 'uncovered':
+      return held(t('{cards} 這期有欠款，卻沒有落在這期的自扣', { cards: cards(r.cards) }));
+    case 'overpaid':
+      return held(t('{cards} 這期已轉入的比帳單上這張卡的金額多', { cards: cards(r.cards) }));
+  }
 }

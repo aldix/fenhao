@@ -787,8 +787,28 @@ async function main(): Promise<void> {
         const pendingText = pending.length
           ? t('末四碼 {cards} 的帳戶還沒確認，整份帳單都不新增。', { cards: pending.join(listSep()) }) + '\n' + t('命令列請用 --account 末四碼=帳戶ID 指定每張卡的帳戶，或加 --dry-run 只看結果。')
           : '';
+        // The autopay follows the statement as on a web upload (autopay.ts decides; undo leaves it),
+        // but only when every card's account is named with --account in this run.
+        // An issuer that asks for confirmation changes it only on the web's 套用對應.
+        const A = await import('./autopay.js');
+        const autopay = (dryRun: boolean) => {
+          if (S.confirmOnly(plan)) {
+            console.log('\n' + t('這家銀行的帳單，自扣只在網頁 /import/statement 確認卡片帳戶、按「套用對應」時更新；命令列不會改。'));
+            return;
+          }
+          // Only accounts named in this run: a guess matches lines by date and amount, not the card,
+          // and an import remembers it, so a remembered mapping is no proof of the card either.
+          const unnamed = plan.cards.filter((c) => !named.has(c.last4)).map((c) => c.last4);
+          if (unnamed.length) {
+            console.log('\n' + t('末四碼 {cards} 沒有用 --account 指定帳戶，自扣沒有更新：要更新自扣，請用 --account 末四碼=帳戶ID 指定每張卡。', { cards: unnamed.join(listSep()) }));
+            return;
+          }
+          const r = dryRun ? A.planAutopay(db, plan) : db.transaction(() => A.applyAutopay(db, plan))();
+          console.log('\n' + A.formatAutopay(r, plan.statement.closingBalance, dryRun));
+        };
         if (rest.includes('--dry-run')) {
           if (pendingText) console.log('\n' + pendingText);
+          else autopay(true);
           break;
         }
         if (pendingText) {
@@ -799,6 +819,7 @@ async function main(): Promise<void> {
         const take = plan.lines.filter((p) => p.proposal?.ticked && p.accountId !== null).map((p) => p.line.index);
         if (!take.length) {
           console.log('\n' + t('沒有要新增的明細。'));
+          autopay(false);
           break;
         }
         if (!plan.totalsOk) {
@@ -810,7 +831,10 @@ async function main(): Promise<void> {
         if (!r.ok) {
           console.error(`\n✗ ${r.error}`);
           process.exitCode = 1;
-        } else console.log('\n' + t('已新增 {n} 筆（第 {batch} 批）。撤銷：npm run statement -- --undo {batch}', { n: r.written ?? 0, batch: r.batchId ?? 0 }));
+        } else {
+          console.log('\n' + t('已新增 {n} 筆（第 {batch} 批）。撤銷：npm run statement -- --undo {batch}', { n: r.written ?? 0, batch: r.batchId ?? 0 }));
+          autopay(false);
+        }
       } finally {
         db.close();
       }

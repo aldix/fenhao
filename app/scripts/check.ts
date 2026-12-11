@@ -1547,6 +1547,89 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
       d.close();
     }
   }
+  // The CLI follows the statement's autopay like a web upload: --dry-run says what it would change
+  // and writes nothing; a card with no account changes nothing; an import sets it, a re-run that
+  // adds nothing finds it set already, and undoing the batch leaves it (as on the web).
+  {
+    const d = open();
+    const demoBill = d
+      .prepare("SELECT b.id, b.next_date, t.amount, t.transfer_amount FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE t.type = 'transfer' AND t.to_account_id = ?")
+      .get(cardA) as { id: number; next_date: string; amount: number; transfer_amount: number };
+    const billA = demoBill.id;
+    const tmpl = () => (d.prepare('SELECT transfer_amount AS x FROM transactions WHERE bill_id = ?').get(billA) as { x: number }).x;
+    const txCount = () => (d.prepare('SELECT COUNT(*) AS n FROM transactions').get() as { n: number }).n;
+    const file = join(home, 'cathay-cli.txt');
+    writeFileSync(file, F.cathayFixture());
+    const cli = (...args: string[]) => spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', file, ...args], { cwd: APP, env, encoding: 'utf8' });
+    d.prepare('UPDATE bills SET next_date = ? WHERE id = ?').run('2030-11-02', billA);
+    d.prepare('UPDATE transactions SET amount = ?, transfer_amount = ? WHERE bill_id = ?').run(4000000, 4000000, billA);
+    const tx0 = txCount();
+    const maps0 = d.prepare('SELECT * FROM card_statement_accounts').all() as Array<Record<string, unknown>>;
+    let batch = 0;
+    try {
+      const dry = cli('--account', `0401=${cardA}`, '--dry-run');
+      if (dry.status !== 0 || !dry.stdout.includes('不加 --dry-run 時，會把 2030-11-02 的自扣') || !dry.stdout.includes('31,456') || tmpl() !== 4000000 || txCount() !== tx0)
+        fail(`CLI --dry-run autopay: ${dry.status} template ${tmpl()} ${dry.stdout}${dry.stderr}`);
+      const unsettled = '末四碼 0401 沒有用 --account 指定帳戶，自扣沒有更新';
+      const none = cli();
+      if (none.status !== 0 || !none.stdout.includes(unsettled) || tmpl() !== 4000000 || txCount() !== tx0)
+        fail(`CLI with an unmapped card changed the autopay or the ledger: ${none.status} template ${tmpl()} ${none.stdout}${none.stderr}`);
+      // A guess matches lines by date and amount, not the card: one of the statement's charges already
+      // on another card makes the CLI guess that card. The first run adds the other charge there and
+      // remembers the guess; the second (and its --dry-run) adds nothing. No run moves either autopay.
+      {
+        const cardG = saveAccount(d, { name: 'Card G 推測測試', currency: 'TWD', assetClass: 'credit' }).id!;
+        const from = (d.prepare('SELECT account_id AS a FROM transactions WHERE bill_id = ?').get(billA) as { a: number }).a;
+        const billG = R.saveBill(d, { type: 'transfer', accountId: from, toAccountId: cardG, amount: '40000', nextDate: '2030-11-02', frequency: 'monthly', automatic: true }).id!;
+        const planted = [addEntry(d, { date: '2030-09-15', type: 'expense', accountId: cardG, amount: '23456' }).id!];
+        let gBatch = 0;
+        const tmplG = () => (d.prepare('SELECT transfer_amount AS x FROM transactions WHERE bill_id = ?').get(billG) as { x: number }).x;
+        try {
+          const txG = txCount();
+          const g1 = cli();
+          gBatch = Number(/第 (\d+) 批/.exec(g1.stdout)?.[1]);
+          const savedG = d.prepare('SELECT 1 FROM card_statement_accounts WHERE card_last4 = ? AND account_id = ?').get('0401', cardG) !== undefined;
+          if (g1.status !== 0 || !g1.stdout.includes('推測') || !gBatch || txCount() !== txG + 1 || !savedG || !g1.stdout.includes(unsettled) || tmplG() !== 4000000 || tmpl() !== 4000000)
+            fail(`CLI with a guessed card account, first run: ${g1.status} batch ${gBatch} remembered ${savedG} G ${tmplG()} A ${tmpl()} rows ${txG} -> ${txCount()} ${g1.stdout}${g1.stderr}`);
+          for (const args of [['--dry-run'], []]) {
+            const g = cli(...args);
+            if (g.status !== 0 || !g.stdout.includes(unsettled) || tmplG() !== 4000000 || tmpl() !== 4000000 || txCount() !== txG + 1)
+              fail(`CLI with a remembered guess ${args.join(' ')}: ${g.status} G ${tmplG()} A ${tmpl()} rows ${txG + 1} -> ${txCount()} ${g.stdout}${g.stderr}`);
+          }
+        } finally {
+          if (gBatch) spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', '--undo', String(gBatch)], { cwd: APP, env, encoding: 'utf8' });
+          for (const id of planted) deleteEntry(d, id);
+          R.deleteBill(d, billG);
+          d.prepare('DELETE FROM card_statement_accounts WHERE account_id = ?').run(cardG);
+          d.prepare('DELETE FROM accounts WHERE id = ?').run(cardG);
+        }
+      }
+      const run = cli('--account', `0401=${cardA}`);
+      batch = Number(/第 (\d+) 批/.exec(run.stdout)?.[1]);
+      if (run.status !== 0 || !batch || txCount() === tx0 || tmpl() !== 3145600 || !run.stdout.includes('已把 2030-11-02 的自扣'))
+        fail(`CLI import did not set the autopay: ${run.status} batch ${batch} template ${tmpl()} ${run.stdout}${run.stderr}`);
+      const again = cli('--account', `0401=${cardA}`);
+      if (again.status !== 0 || !again.stdout.includes('沒有要新增的明細') || !again.stdout.includes('已經是 31,456') || tmpl() !== 3145600)
+        fail(`CLI re-run: ${again.status} template ${tmpl()} ${again.stdout}${again.stderr}`);
+      // A stale autopay with nothing left to add: a run naming the card sets it.
+      d.prepare('UPDATE transactions SET amount = ?, transfer_amount = ? WHERE bill_id = ?').run(4000000, 4000000, billA);
+      const txS = txCount();
+      const stale = cli('--account', `0401=${cardA}`);
+      if (stale.status !== 0 || !stale.stdout.includes('沒有要新增的明細') || !stale.stdout.includes('已把 2030-11-02 的自扣') || tmpl() !== 3145600 || txCount() !== txS)
+        fail(`CLI re-run with a stale autopay: ${stale.status} template ${tmpl()} rows ${txS} -> ${txCount()} ${stale.stdout}${stale.stderr}`);
+      const undo = spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', '--undo', String(batch)], { cwd: APP, env, encoding: 'utf8' });
+      if (undo.status !== 0 || txCount() !== tx0 || tmpl() !== 3145600) fail(`CLI undo: ${undo.status} rows ${txCount()} template ${tmpl()}`);
+      batch = 0;
+    } finally {
+      if (batch) spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', '--undo', String(batch)], { cwd: APP, env, encoding: 'utf8' });
+      d.prepare("DELETE FROM import_batches WHERE kind = 'statement' AND file_name = 'cathay-cli.txt'").run();
+      d.prepare('DELETE FROM card_statement_accounts').run();
+      for (const r of maps0) d.prepare(`INSERT INTO card_statement_accounts (${Object.keys(r).join(',')}) VALUES (${Object.keys(r).map(() => '?').join(',')})`).run(...(Object.values(r) as Array<string | number | null>));
+      d.prepare('UPDATE bills SET next_date = ? WHERE id = ?').run(demoBill.next_date, billA);
+      d.prepare('UPDATE transactions SET amount = ?, transfer_amount = ? WHERE bill_id = ?').run(demoBill.amount, demoBill.transfer_amount, billA);
+      d.close();
+    }
+  }
   // Hua Nan: card accounts must be confirmed. The upload only previews; an account from the upload
   // link or a guess is never confirmed, so 新增勾選的明細 is refused (nothing written, nothing
   // remembered) and 套用對應 with 「未對應」 leaves the autopay. 套用對應 naming every card's

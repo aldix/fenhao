@@ -38,7 +38,15 @@ npm run statement -- statement.pdf --password-file ~/pw  # otherwise $LEDGER_HOM
 npm run statement -- --undo 42
 ```
 
-Without `--dry-run` the CLI adds the lines that are ticked by default.
+Without `--dry-run` the CLI adds the lines that are ticked by default, then sets the autopay
+as an upload does (step 6, the same planner), also when there is nothing left to add; it prints
+what it changed, or why it left the autopay alone. `--dry-run` prints what it would change and
+writes nothing. The CLI moves the autopay only when every card's account is named with
+`--account` in that run; otherwise it names the cards and changes no schedule. A guessed account
+matches lines by date and amount, not the card, so it may be another card's, and an import
+remembers it: a remembered mapping is therefore no proof either. `--undo` leaves the autopay as
+it is, as on the web. Hua Nan's autopay is not
+changed from the command line at all: confirm the cards with 套用對應 on the web.
 
 ## Supported issuers
 
@@ -118,7 +126,7 @@ balance only when every card with lines is confirmed and they all map to one acc
 issuer, the whole statement's balance is no single account's while a card with lines is
 unmapped). 套用對應 is the one step that changes the
 autopay, and only when it names an account for every card on the statement; 「未對應」 names
-none, so the autopay stays. Adding lines never changes it.
+none, so the autopay stays. Adding lines never changes it, and neither does `npm run statement`.
 
 **Known limits:** the items above that the sample did not show; the minimum due is read but
 unchecked; scanned (image) statements are not read.

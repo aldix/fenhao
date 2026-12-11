@@ -269,5 +269,7 @@
   "cli|保單": "Policy",
   "命令列請用 --account 末四碼=帳戶ID 指定每張卡的帳戶，或加 --dry-run 只看結果。": "On the command line, name each card's account with --account LAST4=ACCOUNT_ID, or add --dry-run to only see the result.",
   "末四碼 {cards} 的帳戶還沒確認，整份帳單都不新增。": "The account for the card ending {cards} is not confirmed yet, so nothing on this statement is added.",
-  "用法: npm run tdcc -- <集保存摺.pdf> [第二份.pdf] [--password-file 檔案]": "Usage: npm run tdcc -- <tdcc-passbook.pdf> [second.pdf] [--password-file FILE]"
+  "用法: npm run tdcc -- <集保存摺.pdf> [第二份.pdf] [--password-file 檔案]": "Usage: npm run tdcc -- <tdcc-passbook.pdf> [second.pdf] [--password-file FILE]",
+  "這家銀行的帳單，自扣只在網頁 /import/statement 確認卡片帳戶、按「套用對應」時更新；命令列不會改。": "For this bank's statements the autopay changes only on the web (/import/statement), when the card accounts are confirmed with Apply mapping; the command line leaves it.",
+  "末四碼 {cards} 沒有用 --account 指定帳戶，自扣沒有更新：要更新自扣，請用 --account 末四碼=帳戶ID 指定每張卡。": "No --account names the account for card ending {cards}, so the autopay was not updated: to update it, name every card with --account LAST4=ID."
 }
