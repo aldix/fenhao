@@ -472,7 +472,7 @@ cash slice of the allocation chart.
 ### Symbols
 
 Imported symbols come in several dialects, so "contains a dot" is not a rule:
-`2330:TAI` (TWSE), `6274.TWO` (TPEx), `LU0000000000:USD` (an FT ISIN), `ABCDEFG:LX`
+`2330:TAI` (TWSE), `6488.TWO` (TPEx), `LU0000000000:USD` (an FT ISIN), `ABCDEFG:LX`
 (FT's own code). `resolveSymbol` tries them in a fixed order. Securities the export holds with
 no symbol at all are matched by **Chinese company name** against the TWSE/TPEx listings
 (which publish names), with a short prefix match for listings that carry a `-KY` suffix.

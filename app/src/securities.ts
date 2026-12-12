@@ -30,9 +30,9 @@ import { t } from './i18n/index.js';
 export const QUOTE_SOURCES: Array<{ code: string; label: string; hint: string }> = [
   // Getters, so the text follows the locale of the request that reads it.
   { code: 'twse', get label() { return t('上市（證交所）'); }, get hint() { return t('四位數字代號，例如 2330'); } },
-  { code: 'tpex', get label() { return t('上櫃（櫃買中心）'); }, get hint() { return t('四位數字代號，例如 6274'); } },
+  { code: 'tpex', get label() { return t('上櫃（櫃買中心）'); }, get hint() { return t('四位數字代號，例如 6488'); } },
   { code: 'yahoo', label: 'Yahoo Finance', get hint() { return t('美股直接寫代號 AAPL；港股寫 0700.HK'); } },
-  { code: 'ft', get label() { return t('FT（基金）'); }, get hint() { return t('基金用 ISIN，例如 LU0079474960:USD'); } },
+  { code: 'ft', get label() { return t('FT（基金）'); }, get hint() { return t('基金用 ISIN，例如 LU0000000000:USD'); } },
   { code: 'manual', get label() { return t('手動輸入報價'); }, get hint() { return t('沒有公開報價的標的，價格在「人工報價」頁（/prices）維護'); } },
 ];
 

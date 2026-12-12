@@ -331,8 +331,8 @@ export async function refresh(opts: { verbose?: boolean; all?: boolean } = {}): 
   //
   // Closed accounts count too. This used to filter them out, which was the same
   // `is_closed = 0` that kept them off the balance sheet -- and once the balance
-  // sheet started valuing them (it should: 新加坡幣 still holds 40 SGD, 盧比 holds
-  // rupees), the page had a balance in a currency nothing ever fetched a rate
+  // sheet started valuing them (it should: a closed account can still hold a small
+  // foreign-currency balance), the page had a balance in a currency nothing ever fetched a rate
   // for. One filter in two places is one place too many.
   const currencies = [
     ...new Set([

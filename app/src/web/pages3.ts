@@ -791,9 +791,9 @@ ${(() => {
   //
   // The rows above net each class to one number, which is what a reader of a
   // class table wants. Splitting assets from liabilities on the sign of that net
-  // is not: 悠遊卡 is 8 overdrawn inside a positive 現金 class, one fund sits at
-  // -296 inside a positive 基金, and a credit card is 7 in credit inside a
-  // negative 信用卡. netWorthFrom splits on each position's own sign, which is
+  // is not: a stored-value card can be a few dollars overdrawn inside a positive
+  // cash class, a fund account can sit below zero inside a positive fund class,
+  // and a credit card can be in credit inside a negative card class. netWorthFrom splits on each position's own sign, which is
   // the right answer -- an overdrawn card is a debt whatever class it is filed
   // under -- and now there is one answer instead of two.
   const nwTotals = netWorthFrom(db);
@@ -2184,9 +2184,9 @@ export function newEntryPage(db: DB, q: URLSearchParams): string {
   // Sold-out stock and fund accounts: no shares and no cash left in them.
   //
   // They stay open on purpose -- a dividend can still arrive after the sale
-  // (大聯大 paid twelve days after it was sold), and buying back should not mean
-  // reopening an account first. But the list is ordered by recent activity, so a
-  // batch of sales put sixteen empty accounts at the top of the stock group,
+  // (a Taiwan dividend is often paid weeks after the record date), and buying back
+  // should not mean reopening an account first. But the list is ordered by recent
+  // activity, so a batch of sales put a run of empty accounts at the top of the stock group,
   // above everything still held. They go to a group of their own at the end.
   const soldOut = new Set<number>();
   {

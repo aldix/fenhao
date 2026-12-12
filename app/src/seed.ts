@@ -102,7 +102,7 @@ export function resolveSymbol(
   const sym = (legacySymbol ?? '').trim();
 
   if (sym) {
-    // Taiwan first: `2885:TAI` and `6274.TWO` both mean the bulk board feed,
+    // Taiwan first: `2412:TAI` and `6488.TWO` both mean the bulk board feed,
     // which is free, unthrottled and more authoritative than Yahoo.
     const tw = TW_TICKER.exec(sym);
     if (tw) {
