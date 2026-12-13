@@ -32,6 +32,15 @@ OTHER_PAGE = '一個虛構的台北家庭十年的帳：存款、投資、房子
 WEALTH_LINKS = [('/', '總覽'), ('/curve', '淨值曲線'), ('/allocation', '資產配置'), ('/spending', '收支分析')]
 STORY_LINKS = [('/story/before', '1. 漏記一筆'), ('/story/after', '2. 補記後對上'), ('/story/undone', '3. 撤銷')]
 LABEL = '虛構示範帳本・唯讀'
+# The one way out of the closed snapshots: a visitor who likes what they see needs the
+# repository to install it. Exactly this address is allowed; validate() rejects any other.
+REPO_URL = 'https://github.com/aldix/fenhao'
+REPO_LINE = '想記自己的帳？分毫免費、開源，帳本存在你自己的電腦上：'
+REPO_LINK = '到 GitHub 看安裝方式'
+# What a link to the demo shows when pasted into LINE, Facebook or Threads.
+SHARE_TITLE = '分毫 Fenhao｜存款、投資、房子和房貸放在同一本帳'
+SHARE_TEXT = '一個虛構台北家庭十年的帳：淨值走勢、資產配置與每月收支。免安裝的唯讀展示；分毫本身開源，帳本存在自己的電腦。'
+SHARE_IMAGE = 'https://raw.githubusercontent.com/aldix/fenhao/main/docs/screenshots/dashboard.png'
 CSP = "default-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src data:; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
 
 class Node:
@@ -123,12 +132,17 @@ def transform(source, mapping, prefix, current, exported_at, anchors=None):
                 attrs['aria-disabled'] = 'true'
         body = ''.join(render(c) for c in n.children)
         if tag == 'head':
-            body = '<meta http-equiv="Content-Security-Policy" content="' + html.escape(CSP, quote=True) + '">' + body
+            share = [('name', 'description', SHARE_TEXT), ('property', 'og:type', 'website'), ('property', 'og:site_name', '分毫 Fenhao'),
+                     ('property', 'og:title', SHARE_TITLE), ('property', 'og:description', SHARE_TEXT), ('property', 'og:image', SHARE_IMAGE),
+                     ('name', 'twitter:card', 'summary_large_image')]
+            body = ('<meta http-equiv="Content-Security-Policy" content="' + html.escape(CSP, quote=True) + '">' + body
+                    + ''.join('<meta ' + k + '="' + v + '" content="' + html.escape(c, quote=True) + '">' for k, v, c in share))
         if tag == 'main':
             def row(title, pairs):
                 return '<div class="demo-nav"><span>' + title + '</span>' + ' · '.join('<a href="' + prefix + mapping[p] + '">' + label + '</a>' for p, label in pairs) + '</div>'
             body = ('<aside class="note" aria-label="虛構示範"><strong>' + LABEL + '</strong><p>' + html.escape(SNAPSHOTS.get(current, OTHER_PAGE)) + '</p>'
                     + row('家庭資產與收支：', WEALTH_LINKS) + row('信用卡對帳示範：', STORY_LINKS)
+                    + '<p class="demo-repo">' + REPO_LINE + '<a href="' + REPO_URL + '">' + REPO_LINK + '</a></p>'
                     + '<p class="sub">匯出時間：' + html.escape(exported_at) + '；帳本資料日期：2026-11-06。這些是存下來的頁面，表單和沒有存下來的連結都不能用。</p></aside>' + body)
         if not tag:
             return body
@@ -179,6 +193,8 @@ def validate(output, prefix):
             require(not any(k.startswith(('on', 'data-')) or k in {'action', 'formaction', 'src', 'srcset'} for k in n.attrs), f'{name}: active attribute')
             if 'href' in n.attrs:
                 href = n.attrs['href']; parts = urlsplit(href)
+                if href == REPO_URL:
+                    continue
                 if href.startswith('#'):
                     dest = name
                 else:
@@ -189,6 +205,8 @@ def validate(output, prefix):
                     require(unquote(parts.fragment) in ids.get(dest, set()), f'{name}: missing anchor {href}')
         text = (output / name).read_text()
         require(LABEL in text, f'{name}: missing demo label')
+        require('<a href="' + REPO_URL + '">' + REPO_LINK + '</a>' in text, f'{name}: missing link to the repository')
+        require('property="og:title"' in text, f'{name}: missing share preview')
         require("script-src &#x27;none&#x27;" in text, f'{name}: missing script CSP')
 
 def self_test():
@@ -202,9 +220,11 @@ def self_test():
         require('omitted control' not in converted, 'data-static-omit content survived')
         path = output / 'index.html'; path.write_text(converted)
         validate(output, '/')
-        def rejected(fn):
+        def rejected(fn, reason=None):
             try: fn()
-            except ValueError: return
+            except ValueError as e:
+                if reason is None or reason in str(e): return
+                raise ValueError(f'Invalid fixture was rejected for another reason: {e}')
             raise ValueError('Invalid fixture was accepted')
         rejected(lambda: check_preservation(source, converted.replace(' stroke-dashoffset="4"', '')))
         rejected(lambda: check_preservation(source, converted.replace('class="demo-checkbox"', 'class="not-checkbox"')))
@@ -212,6 +232,11 @@ def self_test():
         rejected(lambda: validate(output, '/'))
         path.write_text(converted.replace('>valid</a>', '><script>bad()</script></a>'))
         rejected(lambda: validate(output, '/'))
+        # Only the fixture's own anchor changes; the repository link stays, so the
+        # URL check itself has to refuse these, not the missing-repository check.
+        for bad in ('https://example.com/', 'javascript:alert(1)'):
+            path.write_text(converted.replace('href="#target"', 'href="' + html.escape(bad, quote=True) + '"'))
+            rejected(lambda: validate(output, '/'), 'invalid URL ' + bad)
 
 if __name__ == '__main__':
     self_test()

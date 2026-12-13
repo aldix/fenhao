@@ -41,7 +41,7 @@
  *                                  page and variant, no Chinese anywhere (docs/i18n.md)
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
@@ -3803,6 +3803,80 @@ async function structuredAndPriceForms(base: string, refs: SeedRefs): Promise<vo
   ok('manual prices: refused (422, input kept), a statement price becomes the latest mark with its source, deleted');
 }
 
+/**
+ * The demo's printed next steps keep the ledger it was made in (cli.ts, ledger-env.ts):
+ * LEDGER_HOME and LEDGER_DB each repeated when non-empty, quoted on its own, in both
+ * languages. Each case is replayed in a fresh shell (sh, bash, zsh where present) with
+ * nothing else in the environment: the variables arrive as given, and with both set the
+ * database is the explicit one while the passcode stays under the explicit home. The
+ * case with neither only reads the environment; nothing opens a default ledger.
+ */
+async function demoNextSteps(home: string, demoOut: string): Promise<void> {
+  console.log('\n▸ demo next steps keep the ledger environment');
+  const { ledgerEnvPrefix } = await import('../src/ledger-env.js');
+  const { t, withLocale } = await import('../src/i18n/index.js');
+  const cmds = ['npm run baseline', 'npm run verify', 'FENHAO_OFFLINE=1 npm start'];
+  // The run's own home, quoted as the CLI quotes it (a temp dir may hold spaces or apostrophes).
+  const own = ledgerEnvPrefix({ LEDGER_HOME: home });
+  if (cmds.every((c) => demoOut.includes(own + c))) ok('the demo run prints its own LEDGER_HOME in every next step');
+  else fail(`the demo run did not repeat its LEDGER_HOME (${own.trim()}) in every next step`);
+
+  const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+  const dir = join(home, 'next-steps');
+  mkdirSync(dir, { recursive: true });
+  const probe = join(dir, 'probe.mts');
+  writeFileSync(probe, [
+    'const out: Record<string, unknown> = { home: process.env.LEDGER_HOME ?? null, db: process.env.LEDGER_DB ?? null };',
+    "if (process.argv[2] === 'paths') {",
+    `  out.appDb = (await import(${JSON.stringify(join(APP, 'src/db.ts'))})).APP_DB;`,
+    `  out.passcode = (await import(${JSON.stringify(join(APP, 'src/passcode.ts'))})).passcodeFile();`,
+    '}',
+    'console.log(JSON.stringify(out));',
+  ].join('\n'));
+  const odd = join(dir, "it's a home");
+  const oddDb = join(dir, 'db dir', "o'brien ledger.sqlite");
+  const cases: Array<[string, NodeJS.ProcessEnv]> = [
+    ['neither', {}],
+    ['HOME only', { LEDGER_HOME: odd }],
+    ['DB only', { LEDGER_DB: oddDb }],
+    ['both', { LEDGER_HOME: odd, LEDGER_DB: oddDb }],
+    ['both, plain paths', { LEDGER_HOME: join(dir, 'plain'), LEDGER_DB: join(dir, 'plain.sqlite') }],
+    ['empty HOME beside DB', { LEDGER_HOME: '', LEDGER_DB: oddDb }],
+    ['empty DB beside HOME', { LEDGER_HOME: odd, LEDGER_DB: '' }],
+    ['both empty', { LEDGER_HOME: '', LEDGER_DB: '' }],
+  ];
+  const shells = ['/bin/sh', '/bin/bash', '/bin/zsh'].filter((sh) => existsSync(sh));
+  const key = '全部是虛構資料。接著：{env}npm run baseline && {env}npm run verify，然後 {env}FENHAO_OFFLINE=1 npm start';
+  for (const [name, caseEnv] of cases) {
+    const prefix = ledgerEnvPrefix(caseEnv);
+    const want = { home: caseEnv.LEDGER_HOME || null, db: caseEnv.LEDGER_DB || null };
+    const bad: string[] = [];
+    if (!want.home && !want.db && prefix !== '') bad.push(`prefix ${prefix}`);
+    for (const lang of ['zh-TW', 'en'] as const) {
+      const line = withLocale(lang, () => t(key, { env: prefix }));
+      if (cmds.some((c) => line.split(prefix + c).length !== 2) || (prefix && line.split(prefix).length !== 4)) bad.push(`${lang}: ${line}`);
+    }
+    // The printed prefix, then the probe in place of npm: what each command would start with.
+    const cmd = `${prefix}${q(join(APP, 'node_modules/.bin/tsx'))} ${q(probe)}${want.home || want.db ? ' paths' : ''}`;
+    for (const sh of shells) {
+      const r = spawnSync(sh, ['-c', cmd], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir } });
+      let got: Record<string, unknown> = {};
+      try {
+        got = JSON.parse(r.stdout.trim().split('\n').pop() ?? '{}');
+      } catch {
+        bad.push(`${sh}: ${r.stderr}`);
+        continue;
+      }
+      if (got.home !== want.home) bad.push(`${sh}: LEDGER_HOME ${String(got.home)}`);
+      if (got.db !== want.db) bad.push(`${sh}: LEDGER_DB ${String(got.db)}`);
+      if (want.db && got.appDb !== want.db) bad.push(`${sh}: APP_DB ${String(got.appDb)}`);
+      if (want.home && !String(got.passcode ?? '').startsWith(want.home + '/')) bad.push(`${sh}: passcode ${String(got.passcode)}`);
+    }
+    if (bad.length) fail(`next steps, ${name}: ${bad.join('; ')}`);
+    else ok(`next steps, ${name}: ${prefix ? prefix.trim() : '(no prefix)'} in both languages and ${shells.map((s) => s.split('/').pop()).join(', ')}`);
+  }
+}
+
 async function main(): Promise<void> {
   // Children inherit it; this process itself only ever fetches localhost.
   process.env.FENHAO_OFFLINE = '1';
@@ -3831,7 +3905,8 @@ async function main(): Promise<void> {
 
   const tsx = join(APP, 'node_modules/.bin/tsx');
   run('typecheck', join(APP, 'node_modules/.bin/tsc'), ['--noEmit', '-p', '.'], env);
-  run('demo ledger', tsx, ['src/cli.ts', 'demo'], env);
+  const demoOut = run('demo ledger', tsx, ['src/cli.ts', 'demo'], env);
+  await demoNextSteps(home, demoOut);
   run('baseline', tsx, ['src/cli.ts', 'baseline'], env);
   const verify = run('verify', tsx, ['src/cli.ts', 'verify'], env);
   if (/不符/.test(verify) && !/0 個不符/.test(verify)) fail('verify reported mismatches');

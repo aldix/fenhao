@@ -108,7 +108,7 @@ async function main(): Promise<void> {
     if (/@import|url\s*\(/i.test(css)) throw new Error('Review stylesheet resource references before export');
     for (const exportPrefix of check ? ['/', '/fenhao-demo/'] : [prefix]) {
       const output = join(root, exportPrefix.slice(1)); mkdirSync(join(output, 'assets'), { recursive: true });
-      writeFileSync(join(output, 'assets/app.css'), css + '\n/* Static export only: retain navigation layout without active links. */\na[aria-disabled]{opacity:.45;cursor:default}\n.demo-nav{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:6px}\n.demo-nav a{text-decoration:underline}\n.demo-nav span{color:var(--muted)}\n.note .sub{margin:8px 0 0}\n');
+      writeFileSync(join(output, 'assets/app.css'), css + '\n/* Static export only: retain navigation layout without active links. */\na[aria-disabled]{opacity:.45;cursor:default}\n.demo-nav{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:6px}\n.demo-nav a{text-decoration:underline}\n.demo-nav span{color:var(--muted)}\n.note .sub{margin:8px 0 0}\n.demo-repo{margin:8px 0 0}\n.demo-repo a{text-decoration:underline;font-weight:600}\n');
       const manifest = join(raw, 'manifest.json'); writeFileSync(manifest, JSON.stringify({ output, prefix: exportPrefix, pages, exportedAt: new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC' }));
       const converted = spawnSync('python3', ['-I', '-E', 'scripts/static-demo-html.py', manifest], { cwd: APP, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8' } });
       if (converted.status !== 0) throw new Error(converted.stderr || converted.stdout);

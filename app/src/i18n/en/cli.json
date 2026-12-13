@@ -3,7 +3,7 @@
   "帳戶 {accounts} · 標的 {securities} · 交易 {transactions} · 週期收支 {bills} · 報價 {prices} · 匯率 {fx}": "Accounts {accounts} · securities {securities} · transactions {transactions} · recurring {bills} · prices {prices} · FX rates {fx}",
   "種子檔": "Seed files",
   "{total} {base}（資產 {assets} / 負債 {liabilities}）": "{total} {base} (assets {assets} / liabilities {liabilities})",
-  "全部是虛構資料。接著：npm run baseline && npm run verify，然後 FENHAO_OFFLINE=1 npm start": "All of it is fictional. Next: npm run baseline && npm run verify, then FENHAO_OFFLINE=1 npm start",
+  "全部是虛構資料。接著：{env}npm run baseline && {env}npm run verify，然後 {env}FENHAO_OFFLINE=1 npm start": "All of it is fictional. Next: {env}npm run baseline && {env}npm run verify, then {env}FENHAO_OFFLINE=1 npm start",
   "（npm run base -- {code} --confirm）": " (npm run base -- {code} --confirm)",
   "基準幣別已經是 {to}，沒有改動": "The base currency is already {to}; nothing changed",
   "交叉換算": "Cross rates",

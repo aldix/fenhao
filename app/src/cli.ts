@@ -34,6 +34,7 @@ import { dividendCalendar, payLags, refreshDividendsAll } from './dividends.js';
 import { checkAttribution } from './attribution.js';
 import { checkPolicyIdentity, policyPerformance } from './insurance.js';
 import { baseCurrency, baseName, setBaseCurrency } from './base-currency.js';
+import { ledgerEnvPrefix } from './ledger-env.js';
 
 /**
  * One line from the terminal without echoing it, or the first line of stdin
@@ -130,7 +131,9 @@ async function main(): Promise<void> {
               total: D.format(nw.total, 0), base: baseCurrency(db), assets: D.format(nw.assets, 0), liabilities: D.format(nw.liabilities, 0),
             })),
           );
-          console.log('\n' + t('全部是虛構資料。接著：npm run baseline && npm run verify，然後 FENHAO_OFFLINE=1 npm start'));
+          // The next commands must reach this same ledger: a demo made under LEDGER_HOME
+          // and/or LEDGER_DB and then started without them opens another ledger instead.
+          console.log('\n' + t('全部是虛構資料。接著：{env}npm run baseline && {env}npm run verify，然後 {env}FENHAO_OFFLINE=1 npm start', { env: ledgerEnvPrefix() }));
         });
       } finally {
         db.close();
