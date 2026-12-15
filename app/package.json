@@ -14,6 +14,7 @@
     "init": "tsx src/cli.ts init",
     "base": "tsx src/cli.ts base",
     "demo": "tsx src/cli.ts demo",
+    "try": "tsx src/try.ts",
     "demo:statement": "tsx scripts/demo-statement.ts",
     "demo:static": "tsx scripts/export-static-demo.ts",
     "seed": "tsx src/cli.ts seed",

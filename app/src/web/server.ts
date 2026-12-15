@@ -1310,7 +1310,9 @@ export function start(port = Number(process.env.PORT ?? 4321)): void {
         // Say what is NOT reachable, not just what is. The old banner always
         // printed a LAN address, which read as an invitation and hid the fact that
         // it was also an announcement to everyone else on that network.
-        console.log(`    ${t('只有這台機器連得到。要給手機用：HOST=0.0.0.0 npm start')}`);
+        // Not under `npm run try` (FENHAO_TRY): run from the caller's shell, the
+        // command would open their own ledger instead of the temporary demo.
+        if (!process.env.FENHAO_TRY) console.log(`    ${t('只有這台機器連得到。要給手機用：HOST=0.0.0.0 npm start')}`);
       } else {
         const lan = Object.values(networkInterfaces())
           .flat()

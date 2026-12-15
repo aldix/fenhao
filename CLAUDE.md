@@ -55,6 +55,13 @@ instance and is never committed.
 - **Screenshots, docs and any public demo site use this ledger and nothing else.** Never
   derive demo data from a real ledger (a scaled or name-scrubbed copy is reversible), and
   never commit a list of private terms.
+- `npm run try` (`src/try.ts`) is the newcomer's one command on any OS: the demo in
+  `<os.tmpdir()>/fenhao-try`, built once under a lock in a staging folder and copied in
+  without overwriting, reused only when the marker file's random id equals `meta.try_id`
+  in the ledger (checked read-only; anything else is refused untouched), started offline
+  as a child server (`FENHAO_TRY=1` drops the banner's phone hint). It drops `LEDGER_HOME`,
+  `LEDGER_DB`, `BACKUP_DIR`, `LEDGER_PASSCODE` and `HOST` from the environment, so it never
+  opens `app/data` or anyone's own ledger; no `VAR=x` in package.json (Windows).
 - `FENHAO_OFFLINE=1` makes every `fetch` fail fast (server and CLI) and the refresh button a
   no-op, so nothing depends on what a quote source returns that day.
 - **Unofficial quote sources are opt-in** (`app/src/sources.ts`): Yahoo, FT, public.com and

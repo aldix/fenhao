@@ -53,6 +53,7 @@ examples of the conventions an imported ledger brings.
 
 ```bash
 npm ci
+npm run try                                                      # the demo in <os.tmpdir()>/fenhao-try, offline, any OS
 LEDGER_HOME=/tmp/fenhao-demo npm run demo                       # synthetic ten-year ledger
 LEDGER_HOME=/tmp/fenhao-demo FENHAO_OFFLINE=1 PORT=4400 npm start
 npm test                                                         # the CI check, offline

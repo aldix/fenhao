@@ -1,0 +1,21 @@
+{
+  "{home} 不是這個使用者自己的資料夾，npm run try 不會用它。": "{home} is not a folder of this user's own, so npm run try will not use it.",
+  "{home} 裡的帳本對不上 npm run try 留下的標記，不會開啟、修改或啟動它。": "The ledger in {home} does not match the marker npm run try left, so it is not opened, changed or served.",
+  "等了 {seconds} 秒，另一個 npm run try 還沒建好示範帳本。": "Waited {seconds} seconds and another npm run try has still not finished building the demo ledger.",
+  "另一個 npm run try 正在建立示範帳本，等它完成…": "Another npm run try is building the demo ledger; waiting for it…",
+  "建立示範帳本失敗：{error}": "Could not build the demo ledger: {error}",
+  "不認得的語言 {locale}：請用 zh-TW 或 en": "Unknown language {locale}: use zh-TW or en",
+  "第一次執行：正在建立虛構的示範帳本，要幾秒鐘…": "First run: building the made-up demo ledger, a few seconds…",
+  "連接埠 {port} 已經有程式在用，改用另一個空的連接埠。": "Port {port} is already in use; using a free one instead.",
+  "連接埠 {port} 已經有程式在用。請把 PORT 環境變數設成另一個號碼再執行一次。": "Port {port} is already in use. Set the PORT environment variable to another number and run again.",
+  "伺服器沒有啟動（結束代碼 {code}）。": "The server did not start (exit code {code}).",
+  "沿用上次建立的示範帳本。": "Reusing the demo ledger from last time.",
+  "示範帳本建好了。": "The demo ledger is ready.",
+  "網址": "URL",
+  "帳本": "Ledger",
+  "這是虛構資料。要記自己的帳，請看 README 的「快速開始」。": "Everything here is made up. To keep your own books, see Quick start in the README.",
+  "按 Ctrl+C 關掉伺服器。想要一本新的示範帳本：關掉後刪掉 {home} 再執行一次。": "Press Ctrl+C to stop the server. For a fresh demo ledger, stop it, delete {home} and run again.",
+  "{path} 不是 npm run try 的鎖檔，不會動它。": "{path} is not a lock file of npm run try, so it is left alone.",
+  "讀不到 {path}：{error}": "Cannot read {path}: {error}",
+  "{home} 裡有不屬於 npm run try 的帳本檔 {file}，不會建立、開啟或啟動示範帳本。": "{home} holds a ledger file that is not npm run try's ({file}), so no demo is built, opened or served."
+}

@@ -14,6 +14,27 @@ your own computer.
 > All screenshots and demo pages show the built-in synthetic demo ledger (`npm run demo`): an
 > invented household, invented companies, random-walk prices.
 
+## Why Fenhao
+
+### Less bookkeeping: most of the manual work is done for you
+
+- **Drop in a card statement PDF at month end**: the few charges you missed show up on their own, with a category taken from how you filed that merchant before; confirm to add them all at once, and undo the whole batch if you like.
+- **Payment dates worked out for you**: each card's payment date is derived from your own payment history; the autopay amount follows the latest statement.
+- **Recurring items lined up for your confirmation**: a mortgage payment is written as transfer, principal and interest in one go; a regular fund purchase writes the debit and the units bought in one go.
+- **Record on your phone when you are out**: your recently used accounts, categories and merchants come up first; one tap saves.
+- **Warnings 30 days ahead**: which account runs short on which day, and by how much.
+
+### Everything accounted for: not just stocks and funds
+
+- **Taiwan stocks, ETFs, US and Hong Kong stocks, offshore funds**: money-weighted return (XIRR), realised and unrealised kept apart.
+- **Bonds**: coupon schedule, yield, and the coupons due in the next 12 months.
+- **Structured notes**: FCNs and range accruals, how far each is from its conversion price, and a combined stress test of every underlying falling at once.
+- **Savings and investment-linked policies, labour pension**: counted in net worth at their statement values; each policy has its own rate of return.
+- **Distributions credited back to the holding**: even when paid into a bank account, a distribution counts for the fund that paid it, so a monthly-distribution fund no longer looks like a loser.
+- **Update prices with one click**: official sources (TWSE, TPEx, FRED exchange rates) are on by default; unofficial ones such as Yahoo and FT are yours to turn on. Every past figure uses the price and exchange rate of that day (or the latest one before it); a missing price is flagged, never counted as 0.
+
+![Distributions and the 12-month income forecast](docs/screenshots/en/income.png)
+
 The demo banner's first row (家庭資產與收支) switches between the **overview** (總覽: net worth,
 assets, liabilities, the last month and year), the **net-worth curve** (淨值曲線: every month end,
 valued at that day's prices and FX), **allocation** (資產配置: asset classes, currency exposure,
@@ -250,19 +271,38 @@ Requirements: Node.js 20 or newer and npm. Python 3 is required for the full
 `npm test` suite and static demo export (and for AceMoney import). Optional:
 `pdftotext` from Poppler (broker PDF import).
 
+**Try it first (the same on macOS, Linux and Windows):**
+
 ```bash
 git clone <this repository> fenhao
 cd fenhao/app
 npm ci
+npm run try -- --locale en
+```
 
-# Try it on the synthetic demo ledger:
+The first run defaults to Traditional Chinese; `--locale en` makes it English, and later runs
+remember the language, so plain `npm run try` stays in English. `npm run try -- --locale zh-TW`
+switches back.
+
+The first run builds a synthetic demo ledger in a `fenhao-try` folder inside the system's
+temporary directory; later runs reuse it. The server starts offline and prints its address
+and the ledger's location (http://localhost:4321 by default, a free port if that one is
+taken). It never touches `app/data/` and ignores any `LEDGER_HOME` / `LEDGER_DB` you have
+set. Press Ctrl+C to stop it; for a fresh demo, delete that folder and run it again.
+
+**Start your own, empty ledger** (stored in `app/data/` unless `LEDGER_HOME` says otherwise):
+
+```bash
+npm run init
+npm start
+```
+
+To put the demo ledger where you choose (macOS / Linux shell syntax):
+
+```bash
 LEDGER_HOME=/tmp/fenhao-demo npm run demo
 LEDGER_HOME=/tmp/fenhao-demo FENHAO_OFFLINE=1 npm start
 # open http://localhost:4321
-
-# Or start your own, empty ledger (stored in app/data/ unless LEDGER_HOME says otherwise):
-npm run init
-npm start
 ```
 
 Then add accounts and transactions in the UI (記一筆 = new entry). Run `npm run baseline`

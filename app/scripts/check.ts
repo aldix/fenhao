@@ -41,7 +41,7 @@
  *                                  page and variant, no Chinese anywhere (docs/i18n.md)
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
@@ -3877,6 +3877,272 @@ async function demoNextSteps(home: string, demoOut: string): Promise<void> {
   }
 }
 
+/**
+ * `npm run try` (src/try.ts): the demo in `<os.tmpdir()>/fenhao-try`, whatever
+ * LEDGER_HOME / LEDGER_DB say, started offline. TMPDIR (TEMP / TMP on Windows)
+ * points os.tmpdir() at a scratch folder per case.
+ *
+ * Reuse: a second run serves the same ledger without an error or a second demo;
+ * --locale en switches it and later plain runs stay English; the phone hint
+ * (HOST=0.0.0.0 npm start, which would open the caller's own ledger) is never
+ * printed. Ownership: a ledger without a marker, a replaced ledger beside a
+ * valid old marker, and a linked ledger are refused before any server starts,
+ * byte for byte unchanged. Building: two first runs at once both serve one
+ * demo; a forced failure removes only what the run made (files added before
+ * and during it survive) and a retry then builds. A WAL or journal without its
+ * ledger, and a lock that is a folder or a link, are refused at once and left
+ * as they are. app/data is never written.
+ */
+async function tryCommand(home: string): Promise<void> {
+  console.log('\n▸ npm run try');
+  const pkg = JSON.parse(readFileSync(join(APP, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+  if (pkg.scripts.try === 'tsx src/try.ts') ok('package.json: "try" runs src/try.ts, no VAR=x shell prefix');
+  else fail(`package.json "try" is ${JSON.stringify(pkg.scripts.try)}`);
+
+  const Database = (await import('better-sqlite3')).default;
+  const { createHash } = await import('node:crypto');
+  const tsx = join(APP, 'node_modules/.bin/tsx');
+  const dataDir = join(APP, 'data');
+  const snapshot = (dir: string): string => {
+    if (!existsSync(dir)) return '(none)';
+    const out: string[] = [];
+    const walk = (d: string) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else {
+          const s = statSync(p);
+          out.push(`${p}:${s.size}:${s.mtimeMs}`);
+        }
+      }
+    };
+    walk(dir);
+    return out.sort().join('\n');
+  };
+  const dataBefore = snapshot(dataDir);
+  const decoyHome = join(home, 'try-decoy-home');
+  const decoyDb = join(home, 'try-decoy.sqlite');
+  const count = (db: string) => {
+    const h = new Database(db, { readonly: true });
+    try {
+      return (h.prepare('SELECT COUNT(*) AS n FROM transactions').get() as { n: number }).n;
+    } finally {
+      h.close();
+    }
+  };
+  const hash = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
+  const phoneHint = /HOST=0\.0\.0\.0/;
+  const stack = /\n\s+at |Error:/;
+  let n = 0;
+  const scratch = () => {
+    const d = join(home, `try-tmp-${++n}`);
+    mkdirSync(d);
+    return d;
+  };
+  const tryDir = (tmp: string) => join(tmp, 'fenhao-try');
+  const leftovers = (tmp: string) => (existsSync(tryDir(tmp)) ? readdirSync(tryDir(tmp)).filter((f) => f.startsWith('.try-')) : []);
+
+  type Run = { out: string; status: number | null; exit: number | null };
+  /** Start one run; `done` waits for its closing lines, GETs /, then stops it the way a terminal's kill would. */
+  const launch = async (tmp: string, extra: string[] = [], envExtra: NodeJS.ProcessEnv = {}) => {
+    const port = await freePort();
+    const child = spawn(tsx, ['src/try.ts', ...extra], {
+      cwd: APP,
+      env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp, LEDGER_HOME: decoyHome, LEDGER_DB: decoyDb, BACKUP_DIR: decoyHome, PORT: String(port), ...envExtra },
+      stdio: 'pipe',
+    });
+    let out = '';
+    child.stdout?.on('data', (b: Buffer) => (out += b.toString()));
+    child.stderr?.on('data', (b: Buffer) => (out += b.toString()));
+    const exited = new Promise<number | null>((r) => child.on('exit', (code) => r(code)));
+    const done = async (): Promise<Run> => {
+      let status: number | null = null;
+      const deadline = Date.now() + 90_000;
+      while (!/Ctrl\+C/.test(out) && child.exitCode === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      if (/Ctrl\+C/.test(out)) {
+        try {
+          status = (await fetch(`http://127.0.0.1:${port}/`)).status;
+        } catch {
+          status = -1;
+        }
+        child.kill('SIGTERM');
+      } else if (child.exitCode === null) child.kill('SIGKILL');
+      const exit = await exited;
+      // The server is a child of try: stopping try must stop it too.
+      let closed = false;
+      for (let i = 0; i < 50 && !closed; i++) {
+        try {
+          await fetch(`http://127.0.0.1:${port}/`);
+          await new Promise((r) => setTimeout(r, 100));
+        } catch {
+          closed = true;
+        }
+      }
+      if (!closed) fail(`npm run try left its server running on port ${port}`);
+      return { out, status, exit };
+    };
+    return { done };
+  };
+  const tryRun = async (tmp: string, extra: string[] = [], envExtra: NodeJS.ProcessEnv = {}) => (await launch(tmp, extra, envExtra)).done();
+
+  // Build, reuse, language.
+  const tmp = scratch();
+  const tryLedger = join(tryDir(tmp), 'ledger.sqlite');
+  const first = await tryRun(tmp);
+  if (first.status === 200 && existsSync(tryLedger) && first.out.includes(tryLedger)) ok(`first run builds the demo in the temporary folder and serves / (200): ${tryLedger}`);
+  else fail(`first npm run try: status ${first.status}, ledger ${existsSync(tryLedger)}:\n${first.out}`);
+  if (!existsSync(decoyHome) && !existsSync(decoyDb)) ok('LEDGER_HOME, LEDGER_DB and BACKUP_DIR from the environment are ignored');
+  else fail('npm run try wrote to the LEDGER_HOME / LEDGER_DB it was given');
+  if (/http:\/\/localhost:\d+/.test(first.out) && /虛構資料/.test(first.out) && /README/.test(first.out)) ok('it prints the URL, the ledger and that the data is made up');
+  else fail(`npm run try output lacks the URL or the made-up-data note:\n${first.out}`);
+  if (!leftovers(tmp).length) ok('no staging folder or lock is left behind');
+  else fail(`npm run try left ${leftovers(tmp).join(', ')}`);
+  const n1 = existsSync(tryLedger) ? count(tryLedger) : -1;
+
+  const second = await tryRun(tmp);
+  if (second.status === 200 && /沿用上次建立的示範帳本/.test(second.out) && !stack.test(second.out)) ok('second run reuses the demo, no error');
+  else fail(`second npm run try: status ${second.status}:\n${second.out}`);
+  if (existsSync(tryLedger) && count(tryLedger) === n1 && n1 > 0) ok(`the reused demo is not written again (${n1} transactions)`);
+  else fail(`the reused demo changed: ${n1} -> ${existsSync(tryLedger) ? count(tryLedger) : 'missing'}`);
+
+  const noCjk = (s: string) => !/[㐀-鿿]/.test(s.replace(/^.*Fenhao 分毫.*$/m, ''));
+  const english = await tryRun(tmp, ['--locale', 'en']);
+  const plainAfter = await tryRun(tmp);
+  if (english.status === 200 && /Reusing the demo ledger/.test(english.out) && noCjk(english.out)) ok('--locale en switches the reused demo and its messages to English');
+  else fail(`npm run try -- --locale en:\n${english.out}`);
+  if (plainAfter.status === 200 && /Reusing the demo ledger/.test(plainAfter.out) && noCjk(plainAfter.out)) ok('a later plain run stays in English (README: later runs remember the language)');
+  else fail(`plain npm run try after --locale en:\n${plainAfter.out}`);
+  const back = await tryRun(tmp, ['--locale', 'zh-TW']);
+  if (back.status === 200 && /沿用上次建立的示範帳本/.test(back.out)) ok('--locale zh-TW switches back');
+  else fail(`npm run try -- --locale zh-TW:\n${back.out}`);
+  if (![first, second, english, plainAfter, back].some((r) => phoneHint.test(r.out))) ok('neither language prints the phone hint (HOST=0.0.0.0 npm start)');
+  else fail('npm run try printed HOST=0.0.0.0 npm start, which would open the caller\'s own ledger');
+
+  // Ownership. `refusedUntouched`: exit 1, the refusal, no stack, no server, the ledger byte for byte.
+  const refusedUntouched = async (what: string, tmpDir: string, file: string, extra: string[] = []) => {
+    const before = hash(file);
+    const r = await tryRun(tmpDir, extra);
+    const msg = /對不上 npm run try 留下的標記|does not match the marker npm run try left/;
+    if (r.exit === 1 && r.status === null && msg.test(r.out) && !/\n\s+at /.test(r.out) && !/http:\/\/localhost/.test(r.out) && hash(file) === before)
+      ok(`${what}: refused before any server, unchanged`);
+    else fail(`${what}: exit ${r.exit}, status ${r.status}, unchanged ${hash(file) === before}:\n${r.out}`);
+  };
+
+  const foreignTmp = scratch();
+  mkdirSync(tryDir(foreignTmp));
+  const foreign = join(tryDir(foreignTmp), 'ledger.sqlite');
+  writeFileSync(foreign, 'not a demo');
+  await refusedUntouched('a ledger without a marker', foreignTmp, foreign);
+
+  // TRY-01: the marker stays, the ledger beside it is replaced by an unrelated, freshly made one.
+  const swapTmp = scratch();
+  const swapped = join(tryDir(swapTmp), 'ledger.sqlite');
+  const built = await tryRun(swapTmp, ['--locale', 'en']);
+  if (built.status !== 200) fail(`replaced-ledger setup did not build:\n${built.out}`);
+  rmSync(swapped);
+  for (const f of ['ledger.sqlite-wal', 'ledger.sqlite-shm']) rmSync(join(tryDir(swapTmp), f), { force: true });
+  run('replaced-ledger setup: init an unrelated ledger beside the old marker', tsx, ['src/cli.ts', 'init'], { ...process.env, LEDGER_HOME: tryDir(swapTmp), FENHAO_OFFLINE: '1', LEDGER_DB: '' });
+  const localeOf = (db: string) => {
+    const h = new Database(db, { readonly: true });
+    try {
+      return (h.prepare("SELECT value FROM meta WHERE key = 'ui_locale'").get() as { value: string } | undefined)?.value ?? null;
+    } finally {
+      h.close();
+    }
+  };
+  const swappedLocale = localeOf(swapped);
+  await refusedUntouched('a replaced ledger beside a valid old marker (--locale en)', swapTmp, swapped, ['--locale', 'en']);
+  if (localeOf(swapped) === swappedLocale && count(swapped) === 0) ok(`the replaced ledger keeps its language (${swappedLocale ?? 'unset'}) and its 0 transactions`);
+  else fail(`the replaced ledger changed: locale ${swappedLocale} -> ${localeOf(swapped)}`);
+
+  if (process.platform !== 'win32') {
+    const linkTmp = scratch();
+    mkdirSync(tryDir(linkTmp));
+    copyFileSync(join(tryDir(tmp), 'fenhao-try.json'), join(tryDir(linkTmp), 'fenhao-try.json'));
+    symlinkSync(tryLedger, join(tryDir(linkTmp), 'ledger.sqlite'));
+    await refusedUntouched('a linked ledger with its matching marker', linkTmp, tryLedger);
+  }
+
+  // TRY-02: two first runs at once.
+  const raceTmp = scratch();
+  const a = await launch(raceTmp);
+  const b = await launch(raceTmp);
+  const [ra, rb] = await Promise.all([a.done(), b.done()]);
+  const builtBy = [ra, rb].filter((r) => /示範帳本建好了/.test(r.out)).length;
+  const reusedBy = [ra, rb].filter((r) => /沿用上次建立的示範帳本/.test(r.out)).length;
+  if (ra.status === 200 && rb.status === 200 && builtBy === 1 && reusedBy === 1 && count(join(tryDir(raceTmp), 'ledger.sqlite')) === n1 && !leftovers(raceTmp).length)
+    ok('two first runs at once: one builds, the other waits and reuses, both serve');
+  else fail(`simultaneous first runs: ${ra.status}/${rb.status}, built ${builtBy}, reused ${reusedBy}, left ${leftovers(raceTmp).join(', ')}:\n${ra.out}\n---\n${rb.out}`);
+
+  // TRY-02: a forced failure (an invalid DEMO_TODAY) keeps files that were there before and that arrived during it.
+  const failTmp = scratch();
+  mkdirSync(tryDir(failTmp));
+  writeFileSync(join(tryDir(failTmp), 'before.txt'), 'before');
+  const failing = await launch(failTmp, [], { DEMO_TODAY: 'not-a-date' });
+  await new Promise((r) => setTimeout(r, 300));
+  writeFileSync(join(tryDir(failTmp), 'during.txt'), 'during');
+  const failed = await failing.done();
+  const kept = readdirSync(tryDir(failTmp)).sort().join(',');
+  if (failed.exit === 1 && /建立示範帳本失敗/.test(failed.out) && !/\n\s+at /.test(failed.out) && kept === 'before.txt,during.txt')
+    ok('a failed build removes only what it made: other files survive, no ledger, marker, staging or lock');
+  else fail(`forced build failure: exit ${failed.exit}, folder now ${kept}:\n${failed.out}`);
+  const retry = await tryRun(failTmp);
+  if (retry.status === 200 && /示範帳本建好了/.test(retry.out) && existsSync(join(tryDir(failTmp), 'before.txt'))) ok('a retry after the failure builds and serves');
+  else fail(`retry after a failed build:\n${retry.out}`);
+
+  // TRY-05: a WAL left without its ledger would be replayed into a new demo and migrated.
+  const listing = (dir: string) =>
+    readdirSync(dir)
+      .sort()
+      .map((f) => {
+        const p = join(dir, f);
+        const st = lstatSync(p);
+        return `${f}:${st.isSymbolicLink() ? 'link' : st.isFile() ? hash(p) : 'dir'}`;
+      })
+      .join(',');
+  const walTmp = scratch();
+  mkdirSync(tryDir(walTmp));
+  const walSource = join(walTmp, 'unrelated.sqlite');
+  const unrelated = new Database(walSource);
+  unrelated.pragma('journal_mode = WAL');
+  unrelated.exec("CREATE TABLE unrelated (v TEXT); INSERT INTO unrelated VALUES ('synthetic')");
+  // Copied while the connection is open, so the frames are still in the WAL.
+  copyFileSync(`${walSource}-wal`, join(tryDir(walTmp), 'ledger.sqlite-wal'));
+  unrelated.close();
+  const walBefore = listing(tryDir(walTmp));
+  const walRun = await tryRun(walTmp);
+  if (walRun.exit === 1 && /ledger\.sqlite-wal/.test(walRun.out) && !/http:\/\/localhost/.test(walRun.out) && !/\n\s+at /.test(walRun.out) && listing(tryDir(walTmp)) === walBefore)
+    ok('an orphan WAL is refused before any build or server: no ledger, marker, backup or sidecar change');
+  else fail(`orphan WAL: exit ${walRun.exit}, folder ${listing(tryDir(walTmp))} (was ${walBefore}):\n${walRun.out}`);
+
+  // TRY-06: a lock entry that is not a regular file is refused at once, not spun on.
+  const lockCases: Array<[string, (p: string) => void]> = [['a folder', (p) => mkdirSync(p)]];
+  if (process.platform !== 'win32') lockCases.push(['a dangling link', (p) => symlinkSync(join(home, 'no-such-lock-target'), p)]);
+  if (process.platform !== 'win32') {
+    const journalTmp = scratch();
+    mkdirSync(tryDir(journalTmp));
+    symlinkSync(join(home, 'no-such-journal'), join(tryDir(journalTmp), 'ledger.sqlite-journal'));
+    const jBefore = listing(tryDir(journalTmp));
+    const jRun = await tryRun(journalTmp);
+    if (jRun.exit === 1 && /ledger\.sqlite-journal/.test(jRun.out) && listing(tryDir(journalTmp)) === jBefore) ok('a linked journal without its ledger is refused and left as it is');
+    else fail(`linked journal: exit ${jRun.exit}:\n${jRun.out}`);
+  }
+  for (const [what, make] of lockCases) {
+    const lockTmp = scratch();
+    mkdirSync(tryDir(lockTmp));
+    make(join(tryDir(lockTmp), '.try-lock'));
+    const before = listing(tryDir(lockTmp));
+    const started = Date.now();
+    const r = await tryRun(lockTmp);
+    const secs = (Date.now() - started) / 1000;
+    if (r.exit === 1 && secs < 15 && /\.try-lock/.test(r.out) && listing(tryDir(lockTmp)) === before) ok(`a lock that is ${what} is refused in ${secs.toFixed(1)} s and left as it is`);
+    else fail(`lock as ${what}: exit ${r.exit} after ${secs.toFixed(1)} s:\n${r.out}`);
+  }
+
+  if (snapshot(dataDir) === dataBefore) ok('app/data is not written');
+  else fail('npm run try wrote to app/data');
+}
+
 async function main(): Promise<void> {
   // Children inherit it; this process itself only ever fetches localhost.
   process.env.FENHAO_OFFLINE = '1';
@@ -3907,6 +4173,7 @@ async function main(): Promise<void> {
   run('typecheck', join(APP, 'node_modules/.bin/tsc'), ['--noEmit', '-p', '.'], env);
   const demoOut = run('demo ledger', tsx, ['src/cli.ts', 'demo'], env);
   await demoNextSteps(home, demoOut);
+  await tryCommand(home);
   run('baseline', tsx, ['src/cli.ts', 'baseline'], env);
   const verify = run('verify', tsx, ['src/cli.ts', 'verify'], env);
   if (/不符/.test(verify) && !/0 個不符/.test(verify)) fail('verify reported mismatches');
