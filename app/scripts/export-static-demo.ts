@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
+import Database from 'better-sqlite3';
 import { routePaths, entityUrls } from './crawl-paths.js';
 
 const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -68,7 +69,11 @@ async function main(): Promise<void> {
     }
     const base = `http://127.0.0.1:${port}`;
     console.log(`Static capture ready: ${JSON.stringify({ root, home, port, pid: server.pid })}`);
-    const selected = new Set(['/', '/accounts', '/portfolio', '/curve', '/allocation', '/spending', '/report', '/cards', '/health']);
+    // Menu pages the synthetic household has something to show on. Left out: pages it has
+    // no data for (/structured, /pension) and forms or setup (/new, /quick, /import,
+    // /export, /agents, /roles, /settings, /prices).
+    const selected = new Set(['/', '/accounts', '/transactions', '/portfolio', '/recurring', '/spending', '/report', '/cards',
+      '/curve', '/allocation', '/bonds', '/income', '/loans', '/property', '/insurance', '/health', '/xray', '/tax']);
     const paths = [...routePaths().filter(p => selected.has(p)), ...(await entityUrls(join(home, 'ledger.sqlite'))).filter(p => p.startsWith('/account?id='))];
     if (paths.filter(p => selected.has(p)).length !== selected.size) throw new Error('A selected route is missing');
     const raw = join(home, 'static-source'); mkdirSync(raw);
@@ -136,6 +141,34 @@ async function main(): Promise<void> {
           if (!href || !files.has(href)) throw new Error(`Overview banner has no link to ${label}`);
           const page = await (await localFetch(`http://127.0.0.1:${a.port}${href}`)).text();
           if (!page.includes(`<title>${title} · 分毫</title>`)) throw new Error(`${href} is not the ${title} page`);
+        }
+        // Every captured menu page is a live link in the overview's menu, and the
+        // number on 週期 is the number of postings its page lists as due.
+        const menu = /<nav\b.*?<\/nav>/s.exec(overview)?.[0] ?? '';
+        const menuLink = (file: string) => new RegExp(`<a href="${exportPrefix}${file}"[^>]*>(.*?)</a>`).exec(menu)?.[1];
+        for (const { url, file } of pages) {
+          if (selected.has(url) && url !== '/' && !menuLink(file)) throw new Error(`Overview menu has no link to ${url}`);
+        }
+        const recurring = pages.find(p => p.url === '/recurring')!.file;
+        const badge = /<span class="navdot">(\d+)<\/span>/.exec(menuLink(recurring) ?? '')?.[1];
+        const recurringHtml = await (await localFetch(`http://127.0.0.1:${a.port}${exportPrefix}${recurring}`)).text();
+        const due = /該過帳了（(\d+) 筆）/.exec(recurringHtml)?.[1];
+        if (!due || badge !== due) throw new Error(`Menu shows ${badge} due postings, the 週期 page ${due}`);
+        // Dropping the delete buttons and their instructions leaves the facts beside them:
+        // how many postings are listed out of how many, and how many entries each one wrote.
+        const posted = /<section class="card" id="posted">.*?<\/section>/s.exec(recurringHtml)?.[0] ?? '';
+        const rows = posted.match(/<tr\b/g)?.length ?? 0;
+        const ledger = new Database(join(home, 'ledger.sqlite'), { readonly: true });
+        const all = (ledger.prepare('SELECT COUNT(*) AS n FROM (SELECT DISTINCT from_bill, date FROM transactions WHERE from_bill IS NOT NULL)').get() as { n: number }).n;
+        ledger.close();
+        if (!posted.includes(`這裡列最近 ${rows - 1} 次，總共過帳過 ${all} 次`)) throw new Error(`週期 does not say it lists ${rows - 1} of ${all} postings`);
+        for (const url of ['/recurring', '/bonds', '/income']) {
+          const page = pages.find(p => p.url === url)!;
+          const html = await (await localFetch(`http://127.0.0.1:${a.port}${exportPrefix}${page.file}`)).text();
+          const counts = (text: string) => (text.match(/這次(?:過帳|入帳)寫了 \d+ 筆/g) ?? []).join();
+          if (!counts(html) || counts(html) !== counts(readFileSync(page.source, 'utf8'))) throw new Error(`${url} lost the entry counts of its postings`);
+          const left = /會一起刪|可以刪掉|可以整組刪掉|刪掉的是|刪掉後|兩個小鍵/.exec(html)?.[0];
+          if (left) throw new Error(`${url} still explains a button it does not have: ${left}`);
         }
         // A reader landing on the stable entry walks the story through the banner
         // links alone, and the difference they see goes 99 → 0 → 99.

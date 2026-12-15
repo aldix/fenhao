@@ -273,6 +273,7 @@ unless `clone: false`; never mutate a `clone: false` result. `FENHAO_NO_CACHE=1`
 | | |
 |---|---|
 | `app/README.md` | Architecture, invariants, derivation methods, pitfalls |
+| `README.md`, `README.en.md` | Short landing pages only (about 60 lines). Details live in `docs/zh/*.md` (Chinese) and their English counterparts in `docs/`; change both |
 | `docs/acemoney-format.md` | The AceMoney XML export format, for the importer |
 | `docs/*.md` | Methods: mortgage reconstruction, card reconciliation, insurance returns, LAN access |
 | `examples/seed/` | Fictional seed files, one per schema |

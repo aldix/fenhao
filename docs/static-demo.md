@@ -32,9 +32,13 @@ publication itself remains a separate owner-authorized task.
 
 ## Contents and behavior
 
-- Overview, accounts, every account detail, portfolio, net-worth curve, allocation,
-  spending, report, cards and health. Route/entity discovery is shared with the
-  regression crawler (`scripts/crawl-paths.ts`).
+- Overview, accounts, every account detail, transactions (first page), portfolio,
+  recurring, spending, report, cards, net-worth curve, allocation, bonds, income, loans,
+  property, policies, health, x-ray and tax. Menu pages the household has no data for
+  (structured notes, pension) and form or setup pages are left out and stay disabled in
+  the menu. Route/entity discovery is shared with the regression crawler
+  (`scripts/crawl-paths.ts`). The export fails if a captured menu page is not linked
+  from the overview's menu, or if the badge on 週期 differs from the due count there.
 - Three statement snapshots, each labelled in the banner with what it shows:
   「第 1 張（共 3 張）：漏記一筆，帳單上的 99 元不在帳上，差額 99」,
   「第 2 張（共 3 張）：補記那筆 99 元，全部對上，差額 0」 and
@@ -46,7 +50,8 @@ publication itself remains a separate owner-authorized task.
   the page the undo redirects to, so it shows 「已撤銷第 1 批」. They are not simulated
   interactive writes. See [the story guide](statement-demo.md).
 - Controls whose whole purpose is an action the snapshot cannot take (the batch undo in
-  the banner and the history, the balance-assertion offer) carry `data-static-omit` in
+  the banner and the history, the balance-assertion offer, posting a due bill, deleting a
+  posting, coupon or dividend) carry `data-static-omit` in
   the app and are dropped whole, hint text included, so no page tells the reader to press
   something that is not there. Status text such as 「已新增 1 筆」 stays.
 - Captured links map to flat HTML filenames with the chosen base path. Uncaptured

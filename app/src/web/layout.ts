@@ -172,8 +172,11 @@ ${opts.polling ? '<meta http-equiv="refresh" content="4">' : ''}
  * The hint span is always emitted in the folded variant, even when empty, so the
  * chevron sits hard right whether or not there is a hint to push it there.
  */
-export function card(title: string, body: string, hint?: string, id?: string, collapsed?: boolean): string {
-  const head = `<h2>${esc(title)}</h2>${hint ? `<span class="hint">${esc(hint)}</span>` : ''}`;
+export function card(title: string, body: string, hint?: string, id?: string, collapsed?: boolean, actionHint = ''): string {
+  // actionHint: the start of the hint that is about a control the static demo removes; it goes, the rest stays.
+  const head = `<h2>${esc(title)}</h2>${
+    actionHint ? `<span class="hint"><span data-static-omit>${esc(actionHint)}</span>${esc(hint ?? '')}</span>` : hint ? `<span class="hint">${esc(hint)}</span>` : ''
+  }`;
   const open = `<section class="card"${id ? ` id="${esc(id)}"` : ''}>`;
   if (collapsed === undefined) return `${open}<header>${head}</header>${body}</section>`;
   return (

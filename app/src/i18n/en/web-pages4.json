@@ -70,10 +70,11 @@
   "到期的排程，確認後才進帳本": "Schedules that are due; they reach the ledger only once you confirm",
   "最近過帳": "Recent postings",
   "日期": "Date",
-  "這次過帳寫了 {n} 筆，會一起刪": {
-    "one": "this posting wrote {n} entry, deleted together",
-    "other": "this posting wrote {n} entries, deleted together"
+  "這次過帳寫了 {n} 筆": {
+    "one": "this posting wrote {n} entry",
+    "other": "this posting wrote {n} entries"
   },
+  "，會一起刪": ", deleted together",
   "刪掉後排程退回這天": "Deleting moves the schedule back to this date",
   "排程已刪除<br>刪掉這次過帳不會讓它回來": "Bill deleted<br>deleting this posting does not bring it back",
   "這個排程已刪除，不會因此回來。": "The bill itself was deleted and does not come back.",
@@ -86,7 +87,8 @@
   "排程的下次日期會退回這天。": "The schedule's next date moves back to this day.",
   "<div>刪掉的是<b>整次過帳</b>，不是一筆列 —— 房貸一次寫三筆（轉帳＋本金＋利息）、定期定額寫兩筆（扣款＋買進），只刪其中一筆會讓剩下的懸在那裡。</div>": "<div>This deletes <b>the whole posting</b>, not one row: a mortgage posting writes three entries (transfer + principal + interest) and a monthly investment two (debit + buy); deleting just one would leave the rest dangling.</div>",
   "<div class=\"dim tiny\">刪掉之後，只有當它是該排程最新的一次過帳時，下次到期日才會退回那一天 —— 否則已經過帳的月份會再次變成「該過帳」，一按就重複寫一遍。</div>": "<div class=\"dim tiny\">After a delete, the next due date moves back to that day only if it was the schedule's latest posting; otherwise a month already posted would show as due again and one click would write it twice.</div>",
-  "過錯了可以刪掉，排程會跟著回復 —— 這裡列最近 {shown} 次，總共過帳過 {all} 次": "A wrong posting can be deleted and the schedule follows; the latest {shown} of {all} postings are listed",
+  "過錯了可以刪掉，排程會跟著回復 —— ": "A wrong posting can be deleted and the schedule follows; ",
+  "這裡列最近 {shown} 次，總共過帳過 {all} 次": "the latest {shown} of {all} postings are listed",
   "過錯了可以刪掉，排程會跟著回復": "A wrong posting can be deleted and the schedule follows",
   "<b>沒有存檔</b>：{error}": "<b>Not saved</b>: {error}",
   "<b>這些數字不完整</b>：{list} 沒有匯率，該幣別的項目沒有計入合計。請先執行「更新報價」。": "<b>These figures are incomplete</b>: {list} has no exchange rate, so items in that currency are not in the totals. Run “Refresh prices” first.",

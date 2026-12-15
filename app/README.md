@@ -15,7 +15,7 @@ examples of the conventions an imported ledger brings.
 2. [Running it](#2-running-it)
 3. [Data model](#3-data-model)
 4. [Correctness machinery](#4-correctness-machinery)
-5. [Importing (AceMoney, CSV)](#5-importing-acemoney-csv)
+5. [Importing (AceMoney, CSV, QIF, GnuCash)](#5-importing-acemoney-csv-qif-gnucash)
 6. [Classification](#6-classification)
 7. [Prices, FX and history](#7-prices-fx-and-history)
 8. [Net worth, the curve and allocation](#8-net-worth-the-curve-and-allocation)
@@ -60,7 +60,7 @@ npm test                                                         # the CI check,
 ```
 
 An empty ledger of your own: `npm run init`, then `npm start` and add accounts in the UI.
-From AceMoney: see [section 5](#5-importing-from-acemoney).
+From AceMoney: see [section 5](#5-importing-acemoney-csv-qif-gnucash).
 
 | Script | What it does |
 |---|---|

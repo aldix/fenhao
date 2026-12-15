@@ -318,7 +318,7 @@ async function main(): Promise<void> {
     console.log(`  ${reused ? t('沿用上次建立的示範帳本。') : t('示範帳本建好了。')}`);
     console.log(`    ${t('網址')}  ${url}`);
     console.log(`    ${t('帳本')}  ${db}`);
-    console.log(`  ${t('這是虛構資料。要記自己的帳，請看 README 的「快速開始」。')}`);
+    console.log(`  ${t('這是虛構資料。要記自己的帳，請看 docs/zh/install.md 的「建立自己的帳本」。')}`);
     console.log(`  ${t('按 Ctrl+C 關掉伺服器。想要一本新的示範帳本：關掉後刪掉 {home} 再執行一次。', { home })}\n`);
   });
 

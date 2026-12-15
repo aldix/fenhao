@@ -3993,7 +3993,7 @@ async function tryCommand(home: string): Promise<void> {
   else fail(`first npm run try: status ${first.status}, ledger ${existsSync(tryLedger)}:\n${first.out}`);
   if (!existsSync(decoyHome) && !existsSync(decoyDb)) ok('LEDGER_HOME, LEDGER_DB and BACKUP_DIR from the environment are ignored');
   else fail('npm run try wrote to the LEDGER_HOME / LEDGER_DB it was given');
-  if (/http:\/\/localhost:\d+/.test(first.out) && /虛構資料/.test(first.out) && /README/.test(first.out)) ok('it prints the URL, the ledger and that the data is made up');
+  if (/http:\/\/localhost:\d+/.test(first.out) && /虛構資料/.test(first.out) && first.out.includes('docs/zh/install.md')) ok('it prints the URL, the ledger and that the data is made up');
   else fail(`npm run try output lacks the URL or the made-up-data note:\n${first.out}`);
   if (!leftovers(tmp).length) ok('no staging folder or lock is left behind');
   else fail(`npm run try left ${leftovers(tmp).join(', ')}`);
@@ -4010,7 +4010,7 @@ async function tryCommand(home: string): Promise<void> {
   const plainAfter = await tryRun(tmp);
   if (english.status === 200 && /Reusing the demo ledger/.test(english.out) && noCjk(english.out)) ok('--locale en switches the reused demo and its messages to English');
   else fail(`npm run try -- --locale en:\n${english.out}`);
-  if (plainAfter.status === 200 && /Reusing the demo ledger/.test(plainAfter.out) && noCjk(plainAfter.out)) ok('a later plain run stays in English (README: later runs remember the language)');
+  if (plainAfter.status === 200 && /Reusing the demo ledger/.test(plainAfter.out) && noCjk(plainAfter.out)) ok('a later plain run stays in English (docs/install.md: later runs remember the language)');
   else fail(`plain npm run try after --locale en:\n${plainAfter.out}`);
   const back = await tryRun(tmp, ['--locale', 'zh-TW']);
   if (back.status === 200 && /沿用上次建立的示範帳本/.test(back.out)) ok('--locale zh-TW switches back');

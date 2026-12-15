@@ -22,6 +22,33 @@ model and calls none: the agent is yours, and the ledger stays on your machine.
   dated on or before it is flagged at propose time and needs `allow_history_change`, and may
   then only move the accounts it names.
 
+## Let your own AI read the ledger
+
+Fenhao includes an MCP server, so an MCP-capable AI client (Claude Desktop,
+Claude Code, Cursor and others) can answer questions from your real figures. Access is
+read-only by default; letting an agent propose entries is a separate switch, every proposal is
+previewed through the entry form's own validation before it is written, and every written batch
+can be undone. Support varies by client, plan and connection type.
+
+On the synthetic demo ledger (`DEMO_TODAY=2026-11-06 npm run demo`, queried read-only), the
+question "How has our net worth changed, and where did last year's income go?" leads the agent
+to call `net_worth` and `spending_by_category`, which return:
+
+| Tool result | TWD |
+|---|---|
+| Net worth 2016-12-31 → 2021-12-31 → 2026-10-31 | 6,710,015 → 15,229,747 → 34,000,465 |
+| 2025-11-01 to 2026-10-31: income / spending / left | 2,579,019 / 787,728 / 1,791,291 |
+| Largest spending categories | food 265,971 (34%), mortgage interest 185,687 (24%) |
+
+The agent's own reading: about 215,000 a month in and about 66,000 out, so income exceeded
+spending by about 149,000 TWD a month, before mortgage principal repayments and net investment
+transfers (not the same as money added to the bank or free to spend); food and mortgage
+interest are the two largest costs. The table is Fenhao's arithmetic; the reading is the
+agent's. Fenhao does not generate or guarantee investment advice.
+
+The ledger stays on your machine, but **with a cloud AI the figures a query returns are sent to
+that AI service**. Fenhao itself calls no model. Setup and the tool list are below.
+
 ## Setup
 
 The AI 代理 page (更多 → AI 代理, `/agents`) shows these snippets with the paths of your own

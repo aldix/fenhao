@@ -1420,6 +1420,9 @@ ${note(
  * same on both: a coupon or a dividend is two to four rows, and until pair_id
  * was set on them, deleting the income row left the sweep behind -- cash
  * appearing inside a holding account with nothing to explain it.
+ *
+ * data-static-omit: the static demo has no delete button, so the words about
+ * pressing it go with it; how many entries each one wrote stays.
  */
 function postedPanel(db: DB, classes: string[], title: string, back: string, month?: string): string {
   const groups: PostedGroup[] = postedGroups(db, classes, 20, month);
@@ -1436,7 +1439,7 @@ function postedPanel(db: DB, classes: string[], title: string, back: string, mon
         clip(g.label, 30),
         accountLink(g.accountId, g.account),
         `${money(g.net, 2)} <span class="dim tiny">${esc(g.currency)}</span>`,
-        g.rows > 1 ? `<span class="dim tiny">${tn('這次入帳寫了 {n} 筆<br>會一起刪', g.rows)}</span>` : '',
+        g.rows > 1 ? `<span class="dim tiny">${tn('這次入帳寫了 {n} 筆', g.rows)}<span data-static-omit><br>${t('會一起刪')}</span></span>` : '',
         `<form method="post" action="/delete" style="display:inline"
                data-confirm="${esc(t('刪掉 {date} 這次入帳？', { date: g.date }) + (
                  g.rows > 1 ? tn('會一併刪掉 {n} 筆（含撥進銀行那一腿）。', g.rows) : ''
@@ -1447,12 +1450,14 @@ function postedPanel(db: DB, classes: string[], title: string, back: string, mon
       ]),
       ['', '', '', 'r', '', ''],
     ) +
-      note(
+      `<div data-static-omit>${note(
         `<div>${t('刪掉的是<b>整次入帳</b> —— 配息／票息一次寫兩到四筆（收入、稅費、撥進銀行、配股），只刪其中一筆會讓錢卡在持股帳戶裡，而且對不出來。')}</div>` +
           `<div class="dim tiny">${t('刪掉之後這一期會重新出現在上面的待入帳清單，可以改金額重記。')}</div>`,
-      ),
-    t('記錯了可以整組刪掉'),
+      )}</div>`,
+    undefined,
     'posted',
+    undefined,
+    t('記錯了可以整組刪掉'),
   );
 }
 

@@ -264,10 +264,11 @@
   "field|帳戶": "Account",
   "淨額": "Net",
   "另有 {dates}": "also {dates}",
-  "這次入帳寫了 {n} 筆<br>會一起刪": {
-    "one": "this posting wrote {n} row<br>deleted together",
-    "other": "this posting wrote {n} rows<br>deleted together"
+  "這次入帳寫了 {n} 筆": {
+    "one": "this posting wrote {n} row",
+    "other": "this posting wrote {n} rows"
   },
+  "會一起刪": "deleted together",
   "刪掉 {date} 這次入帳？": "Delete the posting of {date}? ",
   "會一併刪掉 {n} 筆（含撥進銀行那一腿）。": {
     "one": "This deletes {n} row (including the leg paid to the bank).",

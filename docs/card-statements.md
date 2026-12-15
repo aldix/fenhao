@@ -4,6 +4,32 @@ Code: `app/src/statements/` (parsers), `app/src/statement-import.ts` (matching, 
 `app/src/web/statement-page.ts` (`/import/statement`), CLI `npm run statement`. All figures
 below are invented.
 
+## The entry you forgot shows up by itself
+
+Drop a card statement PDF in at the end of the month and Fenhao compares it with the ledger on
+your machine (CTBC, Taishin, DBS, SinoPac, Cathay United, Taipei Fubon and Hua Nan;
+Hua Nan's layout was checked against one real statement only, and a statement with
+foreign-currency or instalment lines is refused). **[See it find a
+missing TWD 99 purchase](https://aldix.github.io/fenhao-demo/statement-demo.html)**: the
+difference goes 99 → 0 after the missing entry is added, and back to 99 after the batch is undone.
+
+[![Eight-second reconciliation demo: the missing TWD 99 is found and the difference goes to zero. Click for the read-only demo.](screenshots/statement-preview.gif)](https://aldix.github.io/fenhao-demo/statement-demo.html)
+
+Undo removes the entries that batch added; if the statement updated an autopay schedule, the
+updated amount stays. To run it yourself with synthetic data: `cd app && npm ci && npm run
+demo:statement`, then follow [docs/statement-demo.md](statement-demo.md).
+
+**Bank accounts.** The check above reads only these seven issuers' credit card PDFs. Bank
+transactions exported as CSV can be imported on the CSV import page by mapping their columns
+(duplicates flagged, whole batch undoable), but a CSV import does not check statement totals or
+the closing balance the way a card statement does, and deposit-account PDF statements have no
+parser. Layout limits per issuer: [Supported issuers](#supported-issuers).
+
+To ask for another institution or format, open a text-only issue naming the institution, the
+file format and its column layout, with invented merchants and amounts; please never attach
+statements or files, original or redacted. New card parsers are welcome with a synthetic
+fixture: see [Adding an issuer](#adding-an-issuer).
+
 ## What it does
 
 Most people who keep a ledger by hand already type their card spending in, the day it

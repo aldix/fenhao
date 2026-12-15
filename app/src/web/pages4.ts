@@ -272,7 +272,7 @@ ${(() => {
                 ).c ?? '',
               );
             return (
-              `<form method="post" action="/recurring/post" class="postform">
+              `<form method="post" action="/recurring/post" class="postform" data-static-omit>
              <input type="hidden" name="id" value="${d.bill.id}">
              <input type="date" name="date" value="${esc(d.date)}">
              ${
@@ -328,7 +328,8 @@ ${(() => {
             const unpriced = noRate.size ? t('，{list} 沒有匯率、未計入', { list: [...noRate].map(esc).join(listSep()) }) : '';
             return blank ? tn('，另有 {n} 筆金額待填、未計入{rest}。</div>', blank, { rest: unpriced }) : t('{rest}。</div>', { rest: unpriced });
           })() +
-          t('<div>右邊兩個小鍵：<b>跳過</b>這一期（不寫帳本，日期推到下一期，適合這個月真的沒發生的）、<b>刪掉</b>整張排程（以後都不再出現）。從 AceMoney 匯入的也可以刪了 —— 刪除會記進 deleted_imports，重新匯入不會把它帶回來。</div>') +
+          // Static demo: no such buttons there (data-static-omit, here and below).
+          `<div data-static-omit>${t('<div>右邊兩個小鍵：<b>跳過</b>這一期（不寫帳本，日期推到下一期，適合這個月真的沒發生的）、<b>刪掉</b>整張排程（以後都不再出現）。從 AceMoney 匯入的也可以刪了 —— 刪除會記進 deleted_imports，重新匯入不會把它帶回來。</div>')}</div>` +
         t('<div class="dim tiny">同月份若已經有金額相近的手動紀錄，右邊會提醒你可能記過了；金額待填的排程沒有「相近」可比，改成看同一張卡、同一個分類、同一個月，並印出筆數。房貸會一併寫入本金與利息 —— 只記轉帳的話，貸款帳戶會留下一筆清不掉的餘額，債務也永遠不會減少。那兩個數字是拿上一期實際利息校準推算的 —— 回測近 12 期最大差 7 元 —— 每一筆的備註都寫明來源。</div>'),
       ),
     t('到期的排程，確認後才進帳本'),
@@ -357,14 +358,14 @@ ${(() => {
         clip(p.label, 28) +
           // Three rows, one button: unpostBill deletes the whole posting, and
           // saying so beforehand is the difference between undo and surprise.
-          (p.legs > 1 ? `<br><span class="dim tiny">${tn('這次過帳寫了 {n} 筆，會一起刪', p.legs)}</span>` : ''),
+          (p.legs > 1 ? `<br><span class="dim tiny">${tn('這次過帳寫了 {n} 筆', p.legs)}<span data-static-omit>${t('，會一起刪')}</span></span>` : ''),
         accountLink(p.accountId, p.account),
         `${money(p.amount < 0n ? -p.amount : p.amount, 0)} <span class="dim tiny">${esc(p.currency)}</span>`,
         p.billDeleted
-          ? `<span class="dim tiny">${t('排程已刪除<br>刪掉這次過帳不會讓它回來')}</span>`
+          ? `<span class="dim tiny" data-static-omit>${t('排程已刪除<br>刪掉這次過帳不會讓它回來')}</span>`
           : p.movesSchedule
-            ? `<span class="dim tiny">${t('刪掉後排程退回這天')}</span>`
-            : `<span class="dim tiny">${t('後面還有更新的過帳<br>排程日期不會動')}</span>`,
+            ? `<span class="dim tiny" data-static-omit>${t('刪掉後排程退回這天')}</span>`
+            : `<span class="dim tiny" data-static-omit>${t('後面還有更新的過帳<br>排程日期不會動')}</span>`,
         `<form method="post" action="/recurring/unpost" style="display:inline"
                data-confirm="${esc(t('刪掉 {date} 這次過帳？', { date: p.date }) + (
                  p.legs > 1 ? tn('會一併刪掉 {n} 筆。', p.legs) : ''
@@ -375,14 +376,14 @@ ${(() => {
       ]),
       ['', '', '', 'r', '', ''],
     ) +
-      note(
+      `<div data-static-omit>${note(
         t('<div>刪掉的是<b>整次過帳</b>，不是一筆列 —— 房貸一次寫三筆（轉帳＋本金＋利息）、定期定額寫兩筆（扣款＋買進），只刪其中一筆會讓剩下的懸在那裡。</div>') +
           t('<div class="dim tiny">刪掉之後，只有當它是該排程最新的一次過帳時，下次到期日才會退回那一天 —— 否則已經過帳的月份會再次變成「該過帳」，一按就重複寫一遍。</div>'),
-      ),
-    allPosts > posts.length
-      ? t('過錯了可以刪掉，排程會跟著回復 —— 這裡列最近 {shown} 次，總共過帳過 {all} 次', { shown: posts.length, all: allPosts })
-      : t('過錯了可以刪掉，排程會跟著回復'),
+      )}</div>`,
+    allPosts > posts.length ? t('這裡列最近 {shown} 次，總共過帳過 {all} 次', { shown: posts.length, all: allPosts }) : undefined,
     'posted',
+    undefined,
+    allPosts > posts.length ? t('過錯了可以刪掉，排程會跟著回復 —— ') : t('過錯了可以刪掉，排程會跟著回復'),
   );
 })()}
 

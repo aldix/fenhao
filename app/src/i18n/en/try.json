@@ -13,7 +13,7 @@
   "示範帳本建好了。": "The demo ledger is ready.",
   "網址": "URL",
   "帳本": "Ledger",
-  "這是虛構資料。要記自己的帳，請看 README 的「快速開始」。": "Everything here is made up. To keep your own books, see Quick start in the README.",
+  "這是虛構資料。要記自己的帳，請看 docs/zh/install.md 的「建立自己的帳本」。": "Everything here is made up. To keep your own books, see \"Start your own, empty ledger\" in docs/install.md.",
   "按 Ctrl+C 關掉伺服器。想要一本新的示範帳本：關掉後刪掉 {home} 再執行一次。": "Press Ctrl+C to stop the server. For a fresh demo ledger, stop it, delete {home} and run again.",
   "{path} 不是 npm run try 的鎖檔，不會動它。": "{path} is not a lock file of npm run try, so it is left alone.",
   "讀不到 {path}：{error}": "Cannot read {path}: {error}",
