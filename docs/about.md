@@ -41,8 +41,6 @@ Other things to know before you try it:
 
 ## Roadmap
 
-- Structured notes and manual prices editable in the UI (loans, property, policies, pension
-  and bonds already are)
 - More statement importers (Taiwan brokers, more card issuers)
 
 ## Contributing
