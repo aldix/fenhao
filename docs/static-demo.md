@@ -43,10 +43,11 @@ publication itself remains a separate owner-authorized task.
   「第 1 張（共 3 張）：漏記一筆，帳單上的 99 元不在帳上，差額 99」,
   「第 2 張（共 3 張）：補記那筆 99 元，全部對上，差額 0」 and
   「第 3 張（共 3 張）：撤銷剛補記的那筆，差額回到 99」. Every other page points the
-  reader at the first snapshot. The overview is always `index.html` and the first
-  snapshot is always `statement-demo.html`, so a README or post can link to them;
-  every other page is numbered in capture order and may be renamed when pages are
-  added. The third is
+  reader at the first snapshot. Seven pages keep a fixed filename, so a README or post can
+  link to them: `index.html` (overview), `statement-demo.html` (first snapshot),
+  `spending.html`, `recurring.html`, `net-worth.html`, `investments.html` and
+  `health.html`. Every other page is numbered in capture order and may be renamed when pages are added. The export
+  fails if a README links to a demo page without a fixed name. The third is
   the page the undo redirects to, so it shows 「已撤銷第 1 批」. They are not simulated
   interactive writes. See [the story guide](statement-demo.md).
 - Controls whose whole purpose is an action the snapshot cannot take (the batch undo in

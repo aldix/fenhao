@@ -16,7 +16,27 @@ const check = args.includes('--check');
 const prefix = args.includes('--base-path') ? args[args.indexOf('--base-path') + 1]! : '/fenhao-demo/';
 if (!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(prefix)) throw new Error('Use a base path such as / or /fenhao-demo/');
 
+/** Links to the published demo in a Markdown or HTML text, and those whose path is not exactly one of `files`. */
+function demoLinks(text: string, files: string[]): { links: string[]; loose: string[] } {
+  const links = [...text.matchAll(/https?:\/\/aldix\.github\.io\/fenhao-demo[^\s"'<>()]*/gi)].map(m => m[0]);
+  const paths = new Set(files.map(file => `/fenhao-demo/${file}`));
+  return { links, loose: links.filter(link => !paths.has(new URL(link).pathname)) };
+}
+
+/** A wrong link must fail in both forms a README uses; a query or fragment is fine. */
+function testDemoLinks(): void {
+  const site = 'https://aldix.github.io/fenhao-demo';
+  for (const wrap of [(u: string) => `[x](${u})`, (u: string) => `<a href="${u}"><img src="x.png"></a>`]) {
+    for (const [tail, ok] of [['/spending.html', true], ['/spending.html?a=1', true], ['/spending.html#top', true],
+      ['/spending.html/extra', false], ['/spending.html%20', false], ['/spending.htmlx', false], ['/page-16.html', false], ['/', false], ['', false]] as const) {
+      const { links, loose } = demoLinks(wrap(site + tail), ['spending.html']);
+      if (links.length !== 1 || links[0] !== site + tail || (loose.length === 0) !== ok) throw new Error(`Demo link check is wrong about ${wrap(site + tail)}`);
+    }
+  }
+}
+
 async function main(): Promise<void> {
+  testDemoLinks();
   const root = mkdtempSync(join(tmpdir(), 'fenhao-static-'));
   const home = mkdtempSync(join(tmpdir(), 'fenhao-story-'));
   const controller = new AbortController();
@@ -79,7 +99,8 @@ async function main(): Promise<void> {
     const raw = join(home, 'static-source'); mkdirSync(raw);
     const pages: Array<{ url: string; source: string; file: string }> = [];
     // Pages a README or post may link to keep their name when captures are added.
-    const STABLE: Record<string, string> = { '/': 'index.html', '/story/before': ENTRY };
+    const STABLE: Record<string, string> = { '/': 'index.html', '/story/before': ENTRY, '/spending': 'spending.html',
+      '/recurring': 'recurring.html', '/curve': 'net-worth.html', '/portfolio': 'investments.html', '/health': 'health.html' };
     async function capture(url: string, request = url): Promise<void> {
       const response = await localFetch(base + request, { redirect: 'error' });
       if (response.status !== 200) throw new Error(`Capture ${url}: ${response.status}`);
@@ -108,6 +129,11 @@ async function main(): Promise<void> {
     if (undone.status !== 303 || !/undone=/.test(undoneAt)) throw new Error('Story undo failed');
     // The page the undo lands on, with its 「已撤銷第 1 批」, not a plain re-view.
     await capture('/story/undone', undoneAt);
+    for (const readme of ['README.md', 'README.en.md']) {
+      const { links, loose } = demoLinks(readFileSync(join(APP, '..', readme), 'utf8'), Object.values(STABLE));
+      if (!links.length) throw new Error(`${readme} has no demo link`);
+      if (loose.length) throw new Error(`${readme} links to ${loose.join(', ')}, not a demo page with a fixed name`);
+    }
     // Export no runtime code, manifests, ledger files, passwords, staging or audit logs.
     const css = readFileSync(join(APP, 'src/web/static/app.css'), 'utf8');
     if (/@import|url\s*\(/i.test(css)) throw new Error('Review stylesheet resource references before export');

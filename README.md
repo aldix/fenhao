@@ -4,14 +4,29 @@
 
 **[逛逛一個虛構家庭的總覽（免安裝）](https://aldix.github.io/fenhao-demo/index.html)** · [English](README.en.md)
 
-[![總覽：淨資產、淨值走勢與資產配置。點圖可看唯讀展示。](docs/screenshots/dashboard.png)](https://aldix.github.io/fenhao-demo/index.html)
+<a href="https://aldix.github.io/fenhao-demo/index.html"><img src="docs/screenshots/dashboard.png" width="49%" alt="總覽：淨資產、淨值走勢與資產配置。點圖可看唯讀展示。"></a>
+<a href="https://aldix.github.io/fenhao-demo/spending.html"><img src="docs/screenshots/spending.png" width="49%" alt="收支分析：全年收入、支出、結餘，房貸還本另列，以及逐月走勢。點圖可看唯讀展示。"></a>
 
 > 截圖與展示頁都是內建的虛構示範帳本，不是真人的資料。
 
+- **每個月賺多少、花多少、剩多少**：逐月的收入與支出走勢、全年結餘一眼看到，單月剩多少看報表頁；房貸還本另外列，不算成支出。[看收支分析](https://aldix.github.io/fenhao-demo/spending.html)
+- **下個月哪個帳戶會不夠扣**：照已排定的收支往後推 30 天，提早告訴你哪天會變負、要補多少。[看已排定的收支](https://aldix.github.io/fenhao-demo/recurring.html)
+- **淨資產怎麼變**：每月淨值曲線，每個月底都用當時的價格和匯率。[看淨值曲線](https://aldix.github.io/fenhao-demo/net-worth.html)
 - **月底丟進帳單，漏記的自己跳出來**：台灣七家信用卡，確認後一次補齊，可撤銷。[看它找出漏記的 99 元](https://aldix.github.io/fenhao-demo/statement-demo.html)
-- **什麼都算得清楚**：股票、基金、債券、結構型商品、保單、勞退，配息歸回持股。
-- **數字可以驗證**：缺價會標出來、不當 0；先存一份基準，升級後跑一次檢查，就知道基準日那天每個帳戶的餘額有沒有變。
-- **讓你的 AI 唯讀查帳**：帳本存在自己電腦；用雲端 AI 時，它查到的數字會送到那家服務。
+- **不只股票和基金，債券、FCN、保單也算得清楚**：[看投資頁](https://aldix.github.io/fenhao-demo/investments.html)
+
+  | 商品 | 分毫幫你算 |
+  |---|---|
+  | 台股、ETF | 資金加權報酬（XIRR）、已實現與未實現、除息行事曆 |
+  | 美股、港股 | 資金加權報酬（XIRR）、已實現與未實現 |
+  | 境外基金、定期定額 | 配息歸回持股，月配息基金的真實報酬 |
+  | 債券 | 票息與到期日、殖利率、未來 12 個月票息 |
+  | FCN（結構型商品） | 離轉換價多遠、所有標的同時下跌的壓力測試 |
+  | 區間計息（結構型商品） | 本期已計息天數、配息預估範圍 |
+  | 儲蓄險、投資型保單、勞退 | 照對帳單價值計入淨資產，每張保單自己的報酬率 |
+  | 外幣資產 | 各幣別曝險與匯率敏感度 |
+
+- **數字可以驗證，也能讓 AI 唯讀查帳**：缺價會標出來、不當 0；先存一份基準，升級後跑一次檢查，就知道基準日那天每個帳戶的餘額有沒有變。帳本存在自己電腦；用雲端 AI 時，它查到的數字會送到那家服務。[看帳本健康度](https://aldix.github.io/fenhao-demo/health.html)
 
 ## 一分鐘試用
 
