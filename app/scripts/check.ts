@@ -477,11 +477,17 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
   }
 
   // The same through the command, which runs init (settings, seeds) before the demo.
-  const cli = (dir: string, flags: string[], today = '2026-11-06') => {
+  // Not spawnSync: dozens of runs would block this process past the test server's
+  // keep-alive, and the next check's first request would go out on a closed socket.
+  const cli = async (dir: string, flags: string[], today = '2026-11-06') => {
     const cliEnv: NodeJS.ProcessEnv = { ...env, LEDGER_HOME: dir, DEMO_TODAY: today };
     delete cliEnv.LEDGER_DB;
-    const r = spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'demo', ...flags], { cwd: APP, env: cliEnv, encoding: 'utf8' });
-    return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+    const p = spawn(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'demo', ...flags], { cwd: APP, env: cliEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+    p.stderr.setEncoding('utf8').on('data', (d: string) => (out += d));
+    const status = await new Promise<number | null>((resolve, reject) => p.once('error', reject).once('close', resolve));
+    return { status, out };
   };
   const read = <T>(path: string, f: (db: Db) => T): T => {
     const db = open(path);
@@ -501,7 +507,7 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
       return tables(db);
     });
     for (const flags of [[], ['--base', 'USD', '--locale', 'en']]) {
-      const r = cli(dir, flags);
+      const r = await cli(dir, flags);
       const label = `npm run demo ${flags.join(' ')} over ${what}`;
       if (r.status !== 1 || !r.out.includes('refusing to write demo data')) fail(`${label}: exit ${r.status}\n${r.out}`);
       if (read(path, tables) !== before) fail(`${label} changed the ledger`);
@@ -534,7 +540,7 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
       const bytes = JSON.stringify(c.seed);
       if (file) writeFileSync(file, bytes);
       for (const flags of c.flags ? [c.flags] : [[], ['--base', 'USD', '--locale', 'en']]) {
-        const r = cli(dir, flags, c.today);
+        const r = await cli(dir, flags, c.today);
         const label = `demo with ${c.what} (${fresh ? 'no ledger' : 'empty ledger'}, flags "${flags.join(' ')}")`;
         if (r.status !== 1 || !r.out.includes(c.says)) fail(`${label}: exit ${r.status}\n${r.out}`);
         if (file && (!existsSync(file) || readFileSync(file, 'utf8') !== bytes)) fail(`${label} changed the seed file`);
@@ -548,7 +554,7 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
     mkdirSync(join(dir, 'seed'), { recursive: true });
     const path = join(dir, 'ledger.sqlite');
     read(path, (db) => initDatabase(db));
-    const r = cli(dir, ['--base', 'USD']);
+    const r = await cli(dir, ['--base', 'USD']);
     const base = read(path, (db) => db.prepare("SELECT value FROM meta WHERE key = 'base_currency'").get() as { value: string } | undefined);
     if (r.status !== 0 || base?.value !== 'USD') fail(`demo on an empty ledger: exit ${r.status}, base ${base?.value}\n${r.out}`);
   }
