@@ -9,10 +9,12 @@
 import { open } from '../db.js';
 import * as D from '../decimal.js';
 import { refresh, type RefreshResult } from '../refresh.js';
+import { REUSE_MINUTES } from '../runlog.js';
 import { offline } from '../offline.js';
 import { bucketLine } from '../movers.js';
 import { changeTable } from './change.js';
 import { clip } from './layout.js';
+import { isH10 } from '../h10.js';
 import { ENV_VAR } from '../sources.js';
 import { listSep, t, tn } from '../i18n/index.js';
 
@@ -38,8 +40,11 @@ export function jobState(): Readonly<JobState> {
   return state;
 }
 
-/** Starts a refresh unless one is already running. Returns false if it was busy. */
-export function startRefresh(): boolean {
+/**
+ * Starts a refresh unless one is already running. Returns false if it was busy.
+ * `force` also asks again for what arrived in the last few minutes.
+ */
+export function startRefresh(force = false): boolean {
   if (state.running) return false;
   if (offline()) {
     state.error = t('FENHAO_OFFLINE 已設定：不抓報價與匯率');
@@ -55,7 +60,7 @@ export function startRefresh(): boolean {
 
   void (async () => {
     try {
-      const r = await refresh({});
+      const r = await refresh({ force });
       state.result = r;
       state.progress = '';
     } catch (e) {
@@ -132,6 +137,13 @@ export function jobBanner(): string {
       `<div class="job good jobfold"><details class="rf"><summary>${line}</summary>` +
       refreshDetail(r) +
       `</details></div>` +
+      (r.reused
+        ? `<form method="post" action="/refresh" class="job tiny"><input type="hidden" name="force" value="1">` +
+          `${tn('{n} 項在 {minutes} 分鐘內剛抓過，這次沒有重抓。', r.reused, { minutes: REUSE_MINUTES })} <button type="submit">${t('全部重抓')}</button></form>`
+        : '') +
+      (r.untraded.length
+        ? `<div class="job tiny">${t('當天沒有成交，沿用上次的收盤價：{list}', { list: r.untraded.map((u) => `${esc(u.name)}${u.date ? t('（{date}）', { date: esc(u.date) }) : ''}`).join(listSep()) })}</div>`
+        : '') +
       (r.change ? `<div class="job tiny"><b>${t('為什麼變了')}</b>${changeTable(r.change)}</div>` : '') +
       // The CLI always said this; the page did not, so the day both feeds lagged
       // looked like an ordinary successful refresh.
@@ -267,7 +279,7 @@ function refreshDetail(r: RefreshResult): string {
           .map(
             (f) =>
               `<tr><td>${esc(f.currency)} / ${esc(r.baseCurrency ?? 'TWD')}</td>` +
-              `<td class="dim tiny sym" title="${esc(f.source)}">${esc(f.date)}${f.source.startsWith('fred:') ? ' FRED' : ''}</td>` +
+              `<td class="dim tiny sym" title="${esc(f.source)}">${esc(f.date)}${isH10(f.source) ? ' H.10' : ''}</td>` +
               `<td class="num">${esc(f.rate)}</td>` +
               `<td class="num">${pct(f.m)}</td></tr>`,
           )

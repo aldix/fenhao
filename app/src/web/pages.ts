@@ -19,6 +19,7 @@ import { policyPerformance } from '../insurance.js';
 import { forecastByMonth, incomeForecast, incomeHistory, sumBase, unconvertedCurrencies } from '../income.js';
 import { allLoans, outstanding, paymentsMade, rateAt, schedule } from '../loans.js';
 import { bondsWithoutTerms, loansIntro } from './config-pages.js';
+import { isH10 } from '../h10.js';
 import { fxDetail, fxTable, netWorthFrom } from '../networth.js';
 import { baseCurrency, baseName } from '../base-currency.js';
 import { positionPerformance, type PositionPerformance } from '../performance.js';
@@ -203,7 +204,7 @@ export function dashboard(db: DB, q?: URLSearchParams): string {
             `<div>${tn('找不到 {currencies} 的匯率，共 {n} 個帳戶無法換算成 {base}，目前一律以 0 計入。', nw.unconverted.reduce((a, u) => a + u.accounts, 0), { currencies: nw.unconverted.map((u) => esc(u.currency)).join(listSep()), base: BASE })}</div>` +
             (fxOff
               ? `<div>${t('匯率來源 {source} 未啟用（非官方來源，預設關閉）。設定 <code>{env}=yahoo</code> 後執行 <code>npm run refresh</code>，即可補上匯率。', { source: esc(fxOff.label), env: ENV_VAR })}</div>`
-              : `<div>${t('按「更新」或執行 <code>npm run refresh</code>（官方 FRED H.10 匯率，預設啟用）補上匯率後即可恢復；<code>npm run backfill</code> 補歷史匯率。')}</div>`),
+              : `<div>${t('按「更新」或執行 <code>npm run refresh</code>（官方的聯準會 H.10 匯率，預設啟用）補上匯率後即可恢復；<code>npm run backfill</code> 補歷史匯率。')}</div>`),
         )
       : '';
 
@@ -249,10 +250,10 @@ export function dashboard(db: DB, q?: URLSearchParams): string {
       .filter((x) => x.r && x.r.date < cutoff)
       .sort((a, b) => (a.r!.date < b.r!.date ? -1 : 1));
     if (old.length) {
-      const fred = old.some((x) => x.r!.source.startsWith('fred:'));
+      const h10 = old.some((x) => isH10(x.r!.source));
       alerts.push(
         t('匯率日期：{list}', { list: old.map((x) => `${esc(x.c)} <b>${esc(x.r!.date)}</b>`).join(listSep()) }) +
-          (fred ? t('（官方 FRED H.10 每週公布上一週的匯率，通常晚 4–10 天）。') : t('。')),
+          (h10 ? t('（聯準會 H.10 每週公布上一週的匯率，通常晚 4–10 天）。') : t('。')),
       );
     }
   }

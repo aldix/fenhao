@@ -1,3 +1,7 @@
 {
-  "bluegamma 頁面沒有解析到任何利率": "No rates could be read from the bluegamma page"
+  "bluegamma 頁面沒有解析到任何利率": "No rates could be read from the bluegamma page",
+  "公債利率和參考利率沒有共同的日期，缺漏日無法推估": "The Treasury and reference rates share no date, so the missing days cannot be estimated",
+  "美國財政部的 CSV 裡沒有 10 年期欄位": "The US Treasury CSV has no 10-year column",
+  "美國財政部的 CSV 有讀不懂的資料列：{row}": "The US Treasury's CSV has a row that could not be read: {row}",
+  "美國財政部的 CSV 沒有 {year} 年的資料": "The US Treasury's CSV has no data for {year}"
 }

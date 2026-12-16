@@ -68,7 +68,7 @@ From AceMoney: see [section 5](#5-importing-acemoney-csv-qif-gnucash).
 | `demo` | `init` plus the synthetic demo ledger (refuses a non-empty database; `-- --locale en` builds it in English) |
 | `seed` | Build or refresh the ledger from `$LEDGER_HOME/acemoney.sqlite` (upserts; app entries survive) |
 | `backfill` | Daily FX and price history for everything ever held (run once after import) |
-| `refresh` | Today's quotes and FX for current holdings (`--all` includes closed positions) |
+| `refresh` | Today's quotes and FX for current holdings (`--all` includes closed positions; `--force` asks again for what arrived in the last ten minutes) |
 | `setup` | `seed` + `backfill` + `refresh` + `verify`: rebuild from an import in one go |
 | `baseline` | Freeze every account's balance as of the last month-end |
 | `verify` | Baseline check, balance assertions, AceMoney reconciliation (if its CSV exists), net-worth identity |
@@ -485,8 +485,8 @@ because a wrong ticker silently prices a holding at another company's price.
 | Source | Covers | Default | Notes |
 |---|---|---|---|
 | TWSE / TPEx OpenAPI | Taiwan listed and OTC | On | Official open data, no key; one bulk request per board covers every listing |
-| FRED (DGS10) | 10Y Treasury, to estimate range-accrual reference rates | On | Official open data (CSV) |
-| FRED (H.10: DEXTAUS, DEXJPUS, DEXUSEU, ...) | Default FX rates and FX history, crossed through USD | On | Official open data (CSV); lags 4-10 days |
+| Federal Reserve Board, H.10 file | Default FX rates and FX history, crossed through USD | On | Public domain, no key; one ZIP (1.8 MB) with every series; lags 4-10 days |
+| US Treasury, daily par yield curve | 10Y Treasury, to estimate range-accrual reference rates | On | Official CSV, no key; one request per year |
 | Yahoo Finance chart API (`yahoo`) | US/HK equities, same-day FX, price history, dividends | Off | Unofficial endpoint |
 | FT fund tearsheets (`ft`) | Offshore funds | Off | HTML page; unofficial |
 | public.com bond pages (`public`) | Bond prices (per-bond URL in `bonds.json`) | Off | HTML page; unofficial |
@@ -511,27 +511,63 @@ See [THIRD_PARTY.md](../THIRD_PARTY.md) for terms. Everything can be priced by h
   government JSON bodies actually do. The shared loop in `market.ts` reads the body inside
   the `try`, so `attempts` really retries both, and it uses a short backoff for dropped
   connections and the long one only for 429/5xx.
+- **Time limit.** Every request to a source goes through `fetchInTime` (`sources.ts`, 20 s,
+  body included). Node's own limit for a first byte is five minutes, which a single silent
+  host once added to every refresh. A request that timed out is not repeated in the same run,
+  nor sent to Yahoo's mirror host.
+- **A quick second refresh asks only for what is missing** (`runlog.ts`). Each item logs its
+  outcome in `quote_runs`; one that succeeded in the last ten minutes is left alone, one that
+  failed is asked for again. The logged `subject` names the row the answer is written to
+  (security, bond, currency pair) and `detail` what it rested on (the symbol or page, the
+  board's row and the latest session, the holdings, the days without a rate) and the price
+  written; if any of it no longer matches the ledger, it is asked again.
+  Intraday share prices are never reused, nor any Taiwan price while the session is open.
+  Exchange rates have no close and are reused. A run that requested nothing keeps the previous
+  run's time and change summary.
+- **Listed but not traded.** TWSE leaves the close empty and TPEx prints dashes on a day nobody
+  traded a stock. The last close stands and the summary says so. A code the board's latest table
+  no longer has, a close that cannot be read and a failed Yahoo lookup are failures. Rows are
+  kept for their names: in `tw_listings.quote_date`, empty means dropped from the latest table
+  and null means the close could not be read.
+- **Treasuries only for gaps.** The 10-year yield is requested when a market day has no
+  reference rate (`missingDays`; `bondHolidays` was checked against the Treasury's published
+  days, 2005-2026), and its failure is reported as the Treasury's. Days it does not have are
+  not asked for again within the ten minutes. The swap spread is the median over the ten newest
+  stored observations that have a Treasury rate, so a retry gives the same estimates as a run
+  that got both answers at once. A CSV row that does not fit its header rejects the file.
+- **A damaged H.10 file writes nothing.** The ZIP entry's checksum, the document's end and
+  every `Series` boundary are checked first: a lost closing tag would otherwise file yen under
+  Taiwan dollars. What to overwrite is read and written under one write lock, so a rate
+  another process stores meanwhile stands. A `fred:` row stays unless the Board's figure differs
+  from it by the present and by the former arithmetic. The refresh shows the rate the ledger holds, also where another source's
+  rate for the day stood.
 - **History** (`npm run backfill`): Yahoo's `range=max` silently downsamples to monthly;
   asking for an explicit `period1`/`period2` window returns daily data.
 - **FX is fetched as USD→X** and crossed through USD. Direct cross pairs exist but their
   history is patchy; USD pairs go back decades.
-- **Official FX (`fred.ts`).** The default FX source is FRED's H.10 daily series. Each series
-  has a direction (`DEXTAUS` is TWD per USD, `DEXUSEU` is USD per EUR; the table is
-  `FRED_FX`), and X→base is `(base per USD) / (X per USD)` on dates where both legs exist
-  (with a USD base, just `1 / (X per USD)`); any H.10 currency can be the base.
-  Holidays (`.` or an empty cell) are skipped, so lookups carry the last known rate; nothing
-  is ever stored as zero. `source` names the series (`fred:DEXTAUS/DEXJPUS`). One request
-  per series: with several ids in one request, FRED applies `cosd` (start date) to the first
-  series only. The first fetch starts a month before the ledger's first entry; later ones
-  re-read the last two weeks (H.10 is revised). **Precedence:** FRED never overwrites a row
-  from another source and does overwrite its own; Yahoo, when enabled, overwrites any row for
-  its date (and now sets `source` too: it used to update the rate only, so a Yahoo close
-  could sit under another source's label). In `refresh`, FRED is the FX source when Yahoo is
-  off and the fallback for currencies Yahoo failed on when it is on; `backfill` without
-  Yahoo fills FX history from FRED. `disabledNeeds` lists only currencies H.10 does not
-  publish as needing Yahoo. **Lag:** H.10 is released weekly for the week before, so the
-  dashboard names the rate date of any held currency whose rate is more than three days
-  old.
+- **Official FX (`h10.ts`).** The default FX source is the Federal Reserve's H.10 daily
+  rates, from the ZIP on the Board's own release page: one request, every series, whole
+  history (TWD from 1983). Each series has a direction (`RXI_N.B.TA` is TWD per USD,
+  `RXI$US_N.B.EU` is USD per EUR; the table is `H10_FX`), and X→base is
+  `(base per USD) / (X per USD)` on dates where both legs exist (with a USD base, just
+  `1 / (X per USD)`); any H.10 currency can be the base. A holiday is in the file with status
+  `ND` and the value -9999: only status `A` is read, so lookups carry the last known rate and
+  neither a zero nor a -9999 is ever stored. The quotient is rounded once, to six places. A file that is cut off, or lacks the base's
+  series, writes nothing. `source` names the series (`h10:RXI_N.B.TA/RXI_N.B.JA`). The first
+  run starts a month before the ledger's first entry; later ones re-read the last 60 days,
+  because H.10 is revised (November 2026 was published wrong and corrected weeks later).
+  **Precedence:** H.10 never overwrites a row from another source and does overwrite its own;
+  Yahoo, when enabled, overwrites any row for its date (and now sets `source` too: it used to
+  update the rate only, so a Yahoo close could sit under another source's label). In
+  `refresh`, H.10 is the FX source when Yahoo is off and the fallback for currencies Yahoo
+  failed on when it is on; `backfill` without Yahoo fills FX history from it. `disabledNeeds`
+  lists only currencies H.10 does not publish as needing Yahoo. **Lag:** H.10 is released
+  weekly for the week before, so the dashboard names the rate date of any held currency whose
+  rate is more than three days old.
+- **Why not FRED.** Until 2026-12 both series came from FRED. It stopped answering Node's
+  `fetch`, and its terms do not allow its content to be stored in a database. The figures are
+  the same. Rows it supplied keep their `fred:...` source unless the Board has since revised
+  them. Do not move to the Board's Data Download Program CSV either: it closes on 2027-07-01.
 - **Base currency (`base-currency.ts`).** Every converted figure (net worth, the curve,
   reports, charts, exports, MCP amounts) is in the ledger's base currency:
   `meta.base_currency`, TWD when absent, so ledgers from before the setting read exactly as
@@ -760,6 +796,8 @@ automatically: what counts as one-off is the user's call.
   `TWT48U_ALL` and TPEx `tpex_exright_prepost` (upcoming, about two months), TWSE company
   dividend data (amounts without dates). Taiwan open data writes ROC dates:
   `1150805` = 2026-08-05.
+  Where both know an ex-date, the cash is what Yahoo observed and the stock dividend what the
+  board announced: Yahoo reports no stock dividends.
 - **Shares are counted as of the ex-date** (`date < exDate`): you must hold at the close of
   the previous trading day. Using current holdings invents "missing" dividends.
 - Ex-dates over 120 days old with no receipt are `unmatched`, not "outstanding": that old, it
@@ -785,7 +823,7 @@ automatically: what counts as one-off is the user's call.
 - **Range accruals** (`rates.ts`): a coupon paid only on days a reference rate (e.g. 10-year
   SOFR swap) sits inside a range. Two sources, kept apart in `reference_rates.source`: the
   actual swap rate (authoritative, but only recent days are public) and an estimate from the
-  10-year Treasury yield (FRED DGS10) plus a measured spread. **Estimates never pose as
+  10-year Treasury yield (home.treasury.gov) plus a measured spread. **Estimates never pose as
   actuals**: days are reported as actual / estimated / missing, the expected coupon is a range,
   and actuals overwrite estimates. Accrual counts calendar days; a non-business day takes the
   previous fixing, which the first actual payment confirmed.
@@ -1166,7 +1204,7 @@ export). `SCHEMA_VERSION` is the last migration's version and is the one number 
 | UI language | `i18n/index.ts` (`t`, `tn`, `tc`, `N_`, request locale), `i18n/catalog.ts`, `i18n/en/*.json`, `locale.ts` (`meta.ui_locale`), `../scripts/i18n.ts` |
 | Entry and editing | `entry.ts`, `accounts.ts`, `securities.ts`, `search.ts` |
 | Import | `seed.ts`, `import-ledger.ts`, `corrections.ts`, `brokers.ts` (SinoPac PDFs), `csv-import.ts`, `book-import.ts` + `book-file.ts` + `qif.ts` + `gnucash.ts` + `xml.ts` (QIF / GnuCash), `statements/*.ts` + `statement-import.ts` + `pdf.ts` (card statements), `../tools/*.py` |
-| Quotes and FX | `market.ts`, `refresh.ts`, `history.ts`, `manual-prices.ts`, `rates.ts`, `fred.ts` |
+| Quotes and FX | `market.ts`, `refresh.ts`, `history.ts`, `manual-prices.ts`, `rates.ts`, `h10.ts`, `unzip.ts` |
 | Balance sheet | `networth.ts`, `curve.ts`, `allocation.ts`, `movers.ts`, `xray.ts`, `anomalies.ts` |
 | Investments | `performance.ts`, `attribution.ts`, `income.ts`, `dividends.ts`, `bonds.ts`, `coupons.ts`, `structured.ts`, `risk.ts`, `carry.ts` |
 | Liabilities and other assets | `loans.ts`, `mortgage-history.ts`, `property.ts`, `pension.ts`, `insurance.ts`, `cards.ts`, `reconcile.ts`; `edits.ts` (seed adoption, form parsing) |

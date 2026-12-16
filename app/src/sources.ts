@@ -3,8 +3,9 @@
  *
  * Two kinds, kept apart on purpose:
  *
- *   official   -- TWSE and TPEx OpenAPI, FRED (DGS10, and the H.10 FX rates
- *                 that are the default FX source). Published as open data for
+ *   official   -- TWSE and TPEx OpenAPI, the Federal Reserve
+ *                 Board's H.10 file (the default FX source), the US Treasury's
+ *                 daily yields. Published as open data for
  *                 machine use. Always on (unless `FENHAO_OFFLINE` is set).
  *   unofficial -- Yahoo Finance, FT fund pages, public.com bond pages,
  *                 bluegamma. Public web pages or undocumented endpoints, not
@@ -22,7 +23,7 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { shareCounts } from './networth.js';
 import { baseCurrency } from './base-currency.js';
-import { fredCovers } from './fred.js';
+import { h10Covers } from './h10.js';
 import { offline } from './offline.js';
 import { listSep, t, tn } from './i18n/index.js';
 
@@ -33,7 +34,7 @@ export const UNOFFICIAL_SOURCES: Record<UnofficialSource, { readonly label: stri
   yahoo: {
     label: 'Yahoo Finance',
     get usedFor() {
-      return t('美股、港股報價、當日匯率（預設用官方 FRED H.10）、歷史價格、除息紀錄');
+      return t('美股、港股報價、當日匯率（預設用官方的聯準會 H.10）、歷史價格、除息紀錄');
     },
   },
   ft: {
@@ -184,10 +185,10 @@ export function disabledNeeds(db: DB): DisabledNeed[] {
         `SELECT DISTINCT currency AS c FROM accounts UNION SELECT DISTINCT currency FROM securities ORDER BY 1`,
       )
       .all() as Array<{ c: string }>;
-    // FRED's H.10 rates (official, on by default) cover the major currencies;
+    // The Fed's H.10 rates (official, on by default) cover the major currencies;
     // only the rest still depend on Yahoo.
     const base = baseCurrency(db);
-    for (const { c } of cur) if (c !== base && !fredCovers(c, base)) need('yahoo').currencies.push(c);
+    for (const { c } of cur) if (c !== base && !h10Covers(c, base)) need('yahoo').currencies.push(c);
   }
   if (!enabled.has('public')) {
     for (const b of db
@@ -225,12 +226,31 @@ export function needSummary(n: DisabledNeed): string {
 }
 
 /**
+ * How long a source gets to answer, body included. Node waits five minutes for the
+ * first byte on its own, and one silent host then holds up the whole refresh.
+ */
+export const FETCH_TIMEOUT_MS = 20_000;
+
+/** `fetch` that gives up after FETCH_TIMEOUT_MS. Every request to a quote source goes through it. */
+export function fetchInTime(url: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+}
+
+/** A request that ran out of time, or an error wrapped around one. Asking again costs the same wait. */
+export function isTimeout(e: unknown): boolean {
+  return e instanceof Error && (e.name === 'TimeoutError' || isTimeout(e.cause));
+}
+
+/**
  * An error as one line for the refresh log. Node's fetch reports every network-level
  * failure as "fetch failed" and keeps the reason (ECONNRESET, UND_ERR_CONNECT_TIMEOUT,
  * ENOTFOUND...) in `cause`, which is what tells a flaky host from a blocked one.
  */
 export function errorText(e: unknown): string {
   if (!(e instanceof Error)) return String(e);
+  // The wrapper's message already holds the text below, plus the host.
+  if (isTimeout(e.cause)) return e.message;
+  if (isTimeout(e)) return tn('{n} 秒內沒有回應', FETCH_TIMEOUT_MS / 1000);
   const c = (e as { cause?: unknown }).cause as { code?: string; message?: string } | undefined;
   const why = c?.code ?? c?.message;
   return why && !e.message.includes(why) ? `${e.message} (${why})` : e.message;

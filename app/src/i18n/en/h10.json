@@ -1,0 +1,8 @@
+{
+  "聯準會 H.10": "Federal Reserve H.10",
+  "H.10 檔案不完整": "The H.10 file is incomplete",
+  "H.10 檔案裡沒有 {series} 的資料": "The H.10 file has no data for {series}",
+  "沒有可用的匯率（{source}）": "No usable rate ({source})",
+  "H.10 檔案內容不對（{what}）": "The H.10 file is malformed ({what})",
+  "{pair} 在 {date} 的匯率小到無法儲存": "The {pair} rate on {date} is too small to store"
+}

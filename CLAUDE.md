@@ -66,9 +66,9 @@ instance and is never committed.
 - `FENHAO_OFFLINE=1` makes every `fetch` fail fast (server and CLI) and the refresh button a
   no-op, so nothing depends on what a quote source returns that day.
 - **Unofficial quote sources are opt-in** (`app/src/sources.ts`): Yahoo, FT, public.com and
-  bluegamma are off unless named in `FENHAO_UNOFFICIAL_QUOTES` (or `all`); TWSE, TPEx and
-  FRED are on. A fetcher for an unofficial source must call `requireSource()` before its
-  first request. A disabled source is reported as disabled (refresh `disabled`, dashboard,
+  bluegamma are off unless named in `FENHAO_UNOFFICIAL_QUOTES` (or `all`); TWSE, TPEx,
+  the Federal Reserve's H.10 and the US Treasury are on. A fetcher for an unofficial source
+  must call `requireSource()` before its first request, and every fetcher uses `fetchInTime()`, never bare `fetch` (no time limit). A disabled source is reported as disabled (refresh `disabled`, dashboard,
   holding and bond tables), never as a failure and never as zero. Send the runtime's
   default headers plus `Accept`; do not imitate a browser. Demo securities carry
   a market label but no quote symbol, and the notes' invented underlyings (`DEMO-…`) have
@@ -80,7 +80,7 @@ instance and is never committed.
   starts the server and GETs every route in `ROUTES` plus one URL per account, class, bill and
   card, expecting 200 and no `NaN`/`undefined`/`Infinity` in the visible text, and finally
   sanity-checks net worth (positive, mortgage below the property, nothing unconverted or
-  unpriced), then FRED FX against fixtures, the CSV importer, the QIF / GnuCash
+  unpriced), then H.10 FX and Treasury rates against fixtures, the CSV importer, the QIF / GnuCash
   importers (fixtures from `scripts/book-fixtures.ts`: every account and holding reconciles
   with the file, re-import = duplicates, undo byte for byte, the web flow), the card-statement
   importer (synthetic statements from `scripts/statement-fixtures.ts`, one per issuer: lines add

@@ -5,7 +5,7 @@
     "other": "No exchange rate for {currencies}: {n} accounts cannot be converted to {base} and count as 0 for now."
   },
   "匯率來源 {source} 未啟用（非官方來源，預設關閉）。設定 <code>{env}=yahoo</code> 後執行 <code>npm run refresh</code>，即可補上匯率。": "The FX source {source} is not enabled (an unofficial source, off by default). Set <code>{env}=yahoo</code> and run <code>npm run refresh</code> to fill in the rates.",
-  "按「更新」或執行 <code>npm run refresh</code>（官方 FRED H.10 匯率，預設啟用）補上匯率後即可恢復；<code>npm run backfill</code> 補歷史匯率。": "Press Refresh or run <code>npm run refresh</code> (official FRED H.10 rates, on by default) to fill in the rates; <code>npm run backfill</code> fills in historical rates.",
+  "按「更新」或執行 <code>npm run refresh</code>（官方的聯準會 H.10 匯率，預設啟用）補上匯率後即可恢復；<code>npm run backfill</code> 補歷史匯率。": "Press Refresh or run <code>npm run refresh</code> (official Federal Reserve H.10 rates, on by default) to fill in the rates; <code>npm run backfill</code> fills in historical rates.",
   "<b>{name}</b> 占總資產 {pct}，是最大的單一曝險。": "<b>{name}</b> is {pct} of total assets, the largest single exposure.",
   "外幣淨曝險 <b>{amount} {base}</b>，是淨資產的 {pct}：{baseName}升值 10% 淨資產約減少 <b>{loss}</b>。": "Net foreign-currency exposure is <b>{amount} {base}</b>, {pct} of net worth: a 10% rise in {baseName} would cut net worth by about <b>{loss}</b>.",
   "{n} 個部位沒有可用報價：{names}": {
@@ -15,7 +15,7 @@
   "<b>價格來源未啟用</b>：{source}（{what}）是非官方來源，預設關閉；這些價格停在最後一次取得的日期。設定 <code>{env}={code}</code> 可啟用。": "<b>Price source not enabled</b>: {source} ({what}) is an unofficial source, off by default; these prices stay at the date they were last fetched. Set <code>{env}={code}</code> to enable it.",
   "最舊的報價停在 <b>{date}</b>（{account}）。": "The oldest price is from <b>{date}</b> ({account}).",
   "匯率日期：{list}": "FX rate dates: {list}",
-  "（官方 FRED H.10 每週公布上一週的匯率，通常晚 4–10 天）。": " (the official FRED H.10 publishes the previous week's rates weekly, usually 4–10 days late).",
+  "（聯準會 H.10 每週公布上一週的匯率，通常晚 4–10 天）。": " (Federal Reserve H.10 publishes the previous week's rates weekly, usually 4–10 days late).",
   "。": ".",
   "<b>{name}</b> 金額變了：{before} → <b>{after}</b>": "<b>{name}</b> changed amount: {before} → <b>{after}</b>",
   "{date} 入帳": "posted {date}",

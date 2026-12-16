@@ -22,7 +22,7 @@
 - **Structured notes**: FCNs and range accruals, how far each is from its conversion price, and a combined stress test of every underlying falling at once.
 - **Savings and investment-linked policies, labour pension**: counted in net worth at their statement values; each policy has its own rate of return.
 - **Distributions credited back to the holding**: even when paid into a bank account, a distribution counts for the fund that paid it, so a monthly-distribution fund no longer looks like a loser.
-- **Update prices with one click**: official sources (TWSE, TPEx, FRED exchange rates) are on by default; unofficial ones such as Yahoo and FT are yours to turn on. Every past figure uses the price and exchange rate of that day (or the latest one before it); a missing price is flagged, never counted as 0.
+- **Update prices with one click**: official sources (TWSE, TPEx, Federal Reserve exchange rates) are on by default; unofficial ones such as Yahoo and FT are yours to turn on. Every past figure uses the price and exchange rate of that day (or the latest one before it); a missing price is flagged, never counted as 0.
 
 ![Distributions and the 12-month income forecast](screenshots/en/income.png)
 
@@ -33,9 +33,10 @@ single-name concentration) and **income and spending** (收支分析: monthly in
 including mortgage interest, what is left; principal repaid on its own line, not as spending).
 
 **Where valuations come from.** Quotes and FX are fetched only when you press 更新報價 / Refresh
-(or run `npm run refresh`), and only for securities with a quote symbol: TWSE, TPEx and FRED
+(or run `npm run refresh`), and only for securities with a quote symbol: TWSE, TPEx and the Federal Reserve
 are on by default; unofficial sources such as Yahoo Finance and FT fund pages are opt-in.
-Nothing updates on a timer. Freshness and coverage vary by source; a holding that could not be
+Nothing updates on a timer. Refreshing again within ten minutes fetches only what failed or was
+still an intraday price; "Fetch everything" in the summary asks for all of it again. Freshness and coverage vary by source; a holding that could not be
 priced is shown as stale or unpriced, never as zero. Property, policy values and pension
 balances are valued from figures you enter, with their source. See [Data sources](data-sources.md).
 

@@ -9,7 +9,7 @@
  *      by hand. Matching their Chinese names against the TWSE/TPEx directory turns
  *      them back into auto-updating tickers.
  */
-import { sourceEnabled } from './sources.js';
+import { errorText, sourceEnabled } from './sources.js';
 import type { DB } from './db.js';
 import { existsSync } from 'node:fs';
 import { LEGACY_DB, open, openLegacy, setMeta } from './db.js';
@@ -172,27 +172,35 @@ export interface ListingsResult {
  * beats absent (CLAUDE.md rule 4) -- and this table feeds name lookups, so a
  * day-old close here is not a valuation.
  */
-export async function refreshListings(db: DB): Promise<ListingsResult> {
-  const settled = await Promise.allSettled([fetchTwseListings(), fetchTpexListings()]);
+export async function refreshListings(db: DB, boards: Board[] = ['TWSE', 'TPEx']): Promise<ListingsResult> {
+  const settled = await Promise.allSettled(boards.map((b) => (b === 'TWSE' ? fetchTwseListings() : fetchTpexListings())));
   const failed: ListingsResult['failed'] = [];
   const all: Listing[] = [];
   // Paired here rather than indexed by position, so the board label cannot drift
   // away from the fetch it describes.
-  const pairs: Array<[Board, (typeof settled)[0] | (typeof settled)[1]]> = [
-    ['TWSE', settled[0]],
-    ['TPEx', settled[1]],
-  ];
+  const pairs = boards.map((b, i) => [b, settled[i]!] as const);
   for (const [board, r] of pairs) {
-    if (r.status === 'fulfilled') all.push(...r.value.filter((l) => l.code && l.name));
-    else failed.push({ board, error: r.reason instanceof Error ? r.reason.message : String(r.reason) });
+    if (r.status === 'fulfilled') all.push(...r.value);
+    else failed.push({ board, error: errorText(r.reason) });
   }
   const stmt = db.prepare(
     `INSERT INTO tw_listings (code, board, name, close, quote_date) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(code, board) DO UPDATE SET
        name = excluded.name, close = excluded.close, quote_date = excluded.quote_date`,
   );
+  const claiming = db.prepare('SELECT code FROM tw_listings WHERE board = ? AND (quote_date >= ? OR quote_date IS NULL)');
+  const dropped = db.prepare("UPDATE tw_listings SET quote_date = '' WHERE code = ? AND board = ?");
   db.transaction(() => {
     for (const l of all) stmt.run(l.code, l.board, l.name, l.close, l.quoteDate);
+    // A code the new table no longer has keeps its row for the name, but not a place in
+    // that session: an empty date, where null means a close that could not be read.
+    for (const board of boards) {
+      if (failed.some((f) => f.board === board)) continue;
+      const rows = all.filter((l) => l.board === board);
+      const session = rows.reduce((d, l) => (l.quoteDate && l.quoteDate > d ? l.quoteDate : d), '');
+      const codes = new Set(rows.map((l) => l.code));
+      for (const r of claiming.all(board, session) as Array<{ code: string }>) if (!codes.has(r.code)) dropped.run(r.code, board);
+    }
   })();
   return { count: all.length, failed };
 }

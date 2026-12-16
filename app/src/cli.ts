@@ -21,6 +21,7 @@ import { netWorthFrom } from './networth.js';
 import { backfillPrices } from './history.js';
 import { computeNetWorth } from './networth.js';
 import { refresh } from './refresh.js';
+import { REUSE_MINUTES } from './runlog.js';
 import { seed } from './seed.js';
 import { init } from './init.js';
 import { assertDemoTargetAt, generateDemo } from './demo.js';
@@ -213,8 +214,10 @@ async function main(): Promise<void> {
     }
 
     case 'refresh': {
-      const r = await refresh({ verbose, all: rest.includes('--all') });
+      const r = await refresh({ verbose, all: rest.includes('--all'), force: rest.includes('--force') });
       console.log('\n' + t('台股名錄 {listings} 檔 · 更新報價 {quoted} 檔 · 匯率 {fx} 組 · 略過已平倉 {skipped} 檔', { listings: r.listings, quoted: r.quoted, fx: r.fx, skipped: r.skipped }));
+      if (r.reused) console.log(tn('{n} 項在 {minutes} 分鐘內剛抓過，這次沒有重抓（--force 全部重抓）', r.reused, { minutes: REUSE_MINUTES }));
+      if (r.untraded.length) console.log(t('當天沒有成交，沿用上次的收盤價：{list}', { list: r.untraded.map((u) => u.name + (u.date ? t('（{date}）', { date: u.date }) : '')).join(listSep()) }));
       console.log(t('債券市價 更新 {updated} 檔 · 無報價來源需手動 {manual} 檔', { updated: r.bonds.updated, manual: r.bonds.manual }));
       {
         // The per-security moves say which holding did something; this says what

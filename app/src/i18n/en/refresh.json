@@ -2,8 +2,8 @@
   "台股名錄 {board}": "TW listings {board}",
   "台股名錄": "TW listings",
   "{symbol} 不在今日名錄（可能停牌或已下市）": "{symbol} is not in today's listings (suspended or delisted?)",
-  "匯率 {pair}（{fred} 沒有這個幣別）": "FX rate {pair} ({fred} does not publish this currency)",
-  "參考利率 USD SOFR CMS 10Y（以已存的觀測值與 FRED 推估）": "Reference rate USD SOFR CMS 10Y (estimated from stored observations and FRED)",
+  "匯率 {pair}（{h10} 沒有這個幣別）": "FX rate {pair} ({h10} does not publish this currency)",
+  "參考利率 USD SOFR CMS 10Y（以已存的觀測值與美國公債利率推估）": "Reference rate USD SOFR CMS 10Y (estimated from stored observations and US Treasury yields)",
   "參考利率 USD SOFR CMS 10Y（改用已存的觀測值推估）": "Reference rate USD SOFR CMS 10Y (estimated from stored observations instead)",
   "參考利率 USD SOFR CMS 10Y": "Reference rate USD SOFR CMS 10Y",
   "除息紀錄（{n} 檔台股；除權息預告表照常更新）": {
@@ -20,5 +20,8 @@
   "{board} 名錄還停在 {date}，{n} 檔改用 Yahoo 取 {expected} 收盤": {
     "one": "{board} listings are still at {date}; {n} stock took its {expected} close from Yahoo",
     "other": "{board} listings are still at {date}; {n} stocks took their {expected} close from Yahoo"
-  }
+  },
+  "參考利率缺漏日的推估（美國財政部 10 年期）": "Estimates for days without a reference rate (US Treasury 10-year)",
+  "{symbol} 當天沒有成交，也沒有更早的收盤價": "{symbol} was not traded that day and has no earlier close",
+  "{symbol} 在名錄裡的收盤價讀不出來": "The close listed for {symbol} could not be read"
 }

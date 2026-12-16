@@ -23,8 +23,9 @@
  *   t187ap45_L            上市 股利分派, the declared amount before any date
  *                         is set -- the only source for "how much, eventually"
  */
-import { requireSource, sourceEnabled } from './sources.js';
+import { errorText, fetchInTime, requireSource, sourceEnabled } from './sources.js';
 import type { DB } from './db.js';
+import type { RunLog } from './runlog.js';
 import * as D from './decimal.js';
 import { sleep } from './market.js';
 import { APP_ID_BASE } from './entry.js';
@@ -134,13 +135,17 @@ export function parseAnnounced(twse: Array<Record<string, string>>, tpex: Array<
 
 /** Both boards' 除權除息預告表 -- what is coming but has not happened yet. */
 export async function fetchAnnounced(): Promise<AnnouncedTables> {
-  const twse = (await (
-    await fetch('https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL', { headers: { accept: 'application/json' } })
-  ).json()) as Array<Record<string, string>>;
+  const table = async (url: string): Promise<Array<Record<string, string>>> => {
+    const res = await fetchInTime(url, { headers: { accept: 'application/json' } });
+    // An error page can be valid JSON, and an empty list would read as "nothing announced".
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${new URL(url).host}`);
+    const rows = (await res.json()) as unknown;
+    if (!Array.isArray(rows)) throw new Error(`unexpected answer from ${new URL(url).host}`);
+    return rows as Array<Record<string, string>>;
+  };
+  const twse = await table('https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL');
   await sleep(400);
-  const tpex = (await (
-    await fetch('https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost', { headers: { accept: 'application/json' } })
-  ).json()) as Array<Record<string, string>>;
+  const tpex = await table('https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost');
   return parseAnnounced(twse, tpex);
 }
 
@@ -153,7 +158,7 @@ export async function fetchYahooDividends(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}` +
     `?interval=1d&period1=${Math.floor(fromEpoch)}&period2=${Math.floor(Date.now() / 1000)}&events=div`;
   requireSource('yahoo');
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  const res = await fetchInTime(url, { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${symbol}`);
   const body = (await res.json()) as {
     chart?: { result?: Array<{ events?: { dividends?: Record<string, { date: number; amount: number }> } }> };
@@ -173,6 +178,10 @@ export interface DividendRefresh {
   failed: Array<{ subject: string; error: string }>;
 }
 
+/** The quote_runs source of these requests; the forecast tables are one item, ANNOUNCED. */
+const DIV_SOURCE = 'yahoo-div';
+const ANNOUNCED = 'announced';
+
 /** Taiwan holdings worth asking about: quoted on a local board and still held. */
 function twHoldings(db: DB): Array<{ id: number; name: string; symbol: string; source: string }> {
   return db
@@ -188,13 +197,15 @@ function twHoldings(db: DB): Array<{ id: number; name: string; symbol: string; s
     .all() as Array<{ id: number; name: string; symbol: string; source: string }>;
 }
 
+const holdingsKey = (held: Array<{ id: number; symbol: string; source: string }>) => held.map((h) => `${h.id}:${h.source}:${h.symbol}`).join(',');
+
 /**
  * `announced` is the parsed forecast tables, or null when they could not be
  * fetched -- then the stored forecast rows are left as they are.
  */
 export async function refreshDividends(
   db: DB,
-  opts: { verbose?: boolean; from?: string; announced?: AnnouncedTables | null } = {},
+  opts: { verbose?: boolean; from?: string; announced?: AnnouncedTables | null; log?: RunLog } = {},
 ): Promise<DividendRefresh> {
   const from = Date.parse(opts.from ?? '2019-01-01') / 1000;
   const failed: DividendRefresh['failed'] = [];
@@ -202,10 +213,13 @@ export async function refreshDividends(
     `INSERT INTO dividend_events (security_id, ex_date, cash_per_share, stock_per_share, source)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(security_id, ex_date) DO UPDATE SET
-       cash_per_share = excluded.cash_per_share,
-       stock_per_share = excluded.stock_per_share,
-       -- A forecast row never overwrites an observed one: the announcement is
+       -- A forecast never overwrites an observed payment: the announcement is
        -- indicative, the ex-date that actually happened is not.
+       cash_per_share = CASE WHEN excluded.source LIKE '%forecast' AND dividend_events.source = 'yahoo'
+                             THEN dividend_events.cash_per_share ELSE excluded.cash_per_share END,
+       -- Yahoo reports cash only, so its 0 is "not said", and the announced shares stand.
+       stock_per_share = CASE WHEN excluded.source = 'yahoo'
+                              THEN dividend_events.stock_per_share ELSE excluded.stock_per_share END,
        source = CASE WHEN excluded.source LIKE '%forecast' AND dividend_events.source = 'yahoo'
                      THEN dividend_events.source ELSE excluded.source END`,
   );
@@ -217,16 +231,23 @@ export async function refreshDividends(
   const yahooOn = sourceEnabled('yahoo');
   for (const s of yahooOn ? held : []) {
     const sym = s.source === 'twse' ? `${s.symbol}.TW` : `${s.symbol}.TWO`;
+    const subject = `${s.id}:${sym}`;
+    if (opts.log?.recent(DIV_SOURCE, subject)) {
+      opts.log.reuse();
+      continue;
+    }
     try {
       const rows = await fetchYahooDividends(sym, from);
       db.transaction(() => {
         for (const r of rows) put.run(s.id, r.exDate, D.toString(r.cash, 6), '0', 'yahoo');
       })();
       yahoo += rows.length;
+      opts.log?.ok(DIV_SOURCE, subject);
       // i18n-ignore (terminal output)
       if (opts.verbose && rows.length) console.log(`  ✓ ${s.name.slice(0, 20).padEnd(22)} ${sym.padEnd(10)} ${rows.length} 次除息`);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = errorText(e);
+      opts.log?.fail(DIV_SOURCE, subject, msg);
       failed.push({ subject: `${s.name} (${sym})`, error: msg });
       if (opts.verbose) console.log(`  ✗ ${s.name.slice(0, 20).padEnd(22)} ${sym.padEnd(10)} ${msg}`);
     }
@@ -236,7 +257,12 @@ export async function refreshDividends(
   // Announcements last, so an upcoming ex-date lands even where Yahoo is silent.
   let announced = 0;
   try {
-    const bySymbol = new Map(held.map((s) => [s.symbol, s]));
+    // By code alone, so a stock that moved boards is still found; its own board decides
+    // only when the ledger has the code on both.
+    const holding = (code: string, source: string) => {
+      const same = held.filter((s) => s.symbol === code);
+      return same.find((s) => source === `${s.source}-forecast`) ?? same[0];
+    };
     // A zero forecast that an older parser stored for a capital-increase 除權
     // goes only when the current table names it as rights, on the same board,
     // security and ex-date. A zero row is otherwise indistinguishable from a 息
@@ -246,36 +272,51 @@ export async function refreshDividends(
       `DELETE FROM dividend_events WHERE security_id = ? AND ex_date = ? AND source = ?
           AND CAST(cash_per_share AS REAL) = 0 AND CAST(stock_per_share AS REAL) = 0`,
     );
-    db.transaction(() => {
+    announced = db.transaction(() => {
+      let n = 0;
       for (const r of opts.announced?.rights ?? []) {
-        const s = bySymbol.get(r.code);
+        const s = holding(r.code, r.source);
         if (s) dropRights.run(s.id, r.exDate, r.source);
       }
       for (const a of opts.announced?.events ?? []) {
-        const s = bySymbol.get(a.code);
+        const s = holding(a.code, a.source);
         if (!s) continue;
         put.run(s.id, a.exDate, D.toString(a.cash, 6), D.toString(a.stock, 6), a.source);
-        announced++;
+        n++;
       }
+      return n;
     })();
+    // Only now is it done: read but not stored has to be asked for again.
+    if (opts.announced) opts.log?.ok(DIV_SOURCE, ANNOUNCED, holdingsKey(held));
   } catch (e) {
-    failed.push({ subject: t('除權除息預告表'), error: e instanceof Error ? e.message : String(e) });
+    opts.log?.fail(DIV_SOURCE, ANNOUNCED, errorText(e));
+    failed.push({ subject: t('除權除息預告表'), error: errorText(e) });
   }
   return { yahoo, yahooDisabled: yahooOn ? 0 : held.length, announced, failed };
 }
 
 /** Fetch the two forecast tables once, then run the full refresh. */
-export async function refreshDividendsAll(db: DB, opts: { verbose?: boolean } = {}): Promise<DividendRefresh> {
+export async function refreshDividendsAll(db: DB, opts: { verbose?: boolean; log?: RunLog } = {}): Promise<DividendRefresh> {
+  // Only the rows of holdings are kept, so a holding bought since needs the tables again.
+  if (opts.log && opts.log.recent(DIV_SOURCE, ANNOUNCED)?.detail === holdingsKey(twHoldings(db))) {
+    opts.log.reuse();
+    return refreshDividends(db, opts);
+  }
   let announced: AnnouncedTables | null = null;
+  let error: string | null = null;
   try {
     announced = await fetchAnnounced();
     // i18n-ignore (terminal output)
     if (opts.verbose) console.log(`  ✓ 除權除息預告表 ${announced.events.length} 筆`);
   } catch (e) {
+    error = errorText(e);
+    opts.log?.fail(DIV_SOURCE, ANNOUNCED, error);
     // i18n-ignore (terminal output)
-    if (opts.verbose) console.log(`  ✗ 除權除息預告表 ${e instanceof Error ? e.message : e}`);
+    if (opts.verbose) console.log(`  ✗ 除權除息預告表 ${error}`);
   }
-  return refreshDividends(db, { ...opts, announced });
+  const r = await refreshDividends(db, { ...opts, announced });
+  if (error) r.failed.push({ subject: t('除權除息預告表'), error });
+  return r;
 }
 
 const dayGap = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400_000);

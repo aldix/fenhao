@@ -726,7 +726,7 @@ async function handlePost(
       return;
     }
     if (path === '/refresh') {
-      startRefresh();
+      startRefresh(form.get('force') === '1');
       // Straight back to wherever the button was pressed -- if that was one of our
       // own pages. A Referer from another host, or a path like `//evil.example`,
       // goes to / instead.

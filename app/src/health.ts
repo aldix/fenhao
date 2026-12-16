@@ -16,6 +16,7 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { checkBaseline, type BaselineCheck } from './baseline.js';
 import { checkAssertions, type AssertionSummary } from './assertions.js';
+import { isH10 } from './h10.js';
 import { fxDetail, latestPrices, netWorthFrom, shareCounts } from './networth.js';
 import { disabledNeeds, needSummary, type DisabledNeed } from './sources.js';
 import { amountDrifts, possibleDuplicates } from './anomalies.js';
@@ -245,7 +246,7 @@ function computeLedgerHealth(
     staleFx.length ? 'warn' : 'ok',
     staleFx.length
       ? `${staleFx.map((x) => `${x.currency} ${x.date}`).join(listSep())}` +
-          (staleFx.some((x) => x.source.startsWith('fred:')) ? t('（官方 H.10 通常晚 4–10 天）') : '')
+          (staleFx.some((x) => isH10(x.source)) ? t('（官方 H.10 通常晚 4–10 天）') : '')
       : t('持有的外幣匯率都在 {days} 天內', { days: STALE_FX_DAYS }),
     '/',
   );

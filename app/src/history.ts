@@ -15,9 +15,9 @@
 import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { sleep } from './market.js';
-import { disabledReason, requireSource, sourceEnabled } from './sources.js';
+import { disabledReason, errorText, fetchInTime, requireSource, sourceEnabled } from './sources.js';
 import { baseCurrency } from './base-currency.js';
-import { ledgerCurrencies, refreshFredFx } from './fred.js';
+import { ledgerCurrencies, refreshH10Fx } from './h10.js';
 import { t } from './i18n/index.js';
 
 export interface Series {
@@ -41,7 +41,7 @@ export async function fetchYahooHistory(symbol: string, from = HISTORY_FROM): Pr
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}` +
     `?interval=1d&period1=${Math.floor(from)}&period2=${to}`;
   requireSource('yahoo');
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  const res = await fetchInTime(url, { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${symbol}`);
   const body = (await res.json()) as {
     chart?: {
@@ -133,9 +133,9 @@ export async function backfillFx(db: DB, verbose = false): Promise<BackfillResul
 
 export async function backfillPrices(db: DB, verbose = false): Promise<BackfillResult> {
   // Without Yahoo there is no price history, but FX history still has an
-  // official source: H.10 from the ledger's first entry on (fred.ts).
+  // official source: H.10 from the ledger's first entry on (h10.ts).
   if (!sourceEnabled('yahoo')) {
-    const r = await refreshFredFx(db, ledgerCurrencies(db));
+    const r = await refreshH10Fx(db, ledgerCurrencies(db));
     // i18n-ignore (terminal)
     if (verbose) for (const p of r.pairs) console.log(`  ✓ ${p.currency}/${baseCurrency(db)}  ${p.points} 點（${p.source}）`);
     return {
@@ -143,9 +143,9 @@ export async function backfillPrices(db: DB, verbose = false): Promise<BackfillR
       securities: [],
       failed: [
         ...r.failed.map((f) => ({ subject: `FX ${f.currency}`, error: f.error })),
-        ...r.unsupported.map((c) => ({ subject: `FX ${c}`, error: t('FRED H.10 沒有這個幣別') })),
+        ...r.unsupported.map((c) => ({ subject: `FX ${c}`, error: t('聯準會 H.10 沒有這個幣別') })),
       ],
-      disabled: t('{reason}；匯率改用 FRED H.10 回補', { reason: disabledReason('yahoo') }),
+      disabled: t('{reason}；匯率改用聯準會 H.10 回補', { reason: disabledReason('yahoo') }),
     };
   }
   const fxPairs = await backfillFx(db, verbose);
@@ -187,7 +187,7 @@ export async function backfillPrices(db: DB, verbose = false): Promise<BackfillR
       securities.push({ name: s.name, points: n });
       if (verbose) console.log(`  ✓ ${s.name.slice(0, 24).padEnd(26)} ${symbol.padEnd(12)} ${n} 點`); // i18n-ignore: terminal
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = errorText(e);
       failed.push({ subject: `${s.name} (${symbol})`, error: msg });
       if (verbose) console.log(`  ✗ ${s.name.slice(0, 24).padEnd(26)} ${symbol.padEnd(12)} ${msg}`);
     }

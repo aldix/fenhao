@@ -11,7 +11,7 @@
  *      mortgage below the property's value, nothing unconverted)
  *   6. unofficial quote sources: off by default, refused before any request,
  *      and named on the dashboard as disabled
- *   7. official FX from FRED H.10, against fixture CSVs (fetch mocked)
+ *   7. official FX (Federal Reserve H.10) and Treasury rates, against fixtures (fetch mocked)
  *   8. CSV import: decoding, parsing, plan, commit, duplicates, undo; QIF and
  *      GnuCash import: every fixture reconciles with the file, re-import =
  *      duplicates, undo byte for byte, the web flow; card statements: every
@@ -314,14 +314,14 @@ async function sourceGating(): Promise<void> {
       if (!S.isSourceDisabled(e)) fail(`${name} did not refuse with SourceDisabledError: ${String(e)}`);
     }
 
-    // The demo holds USD, whose rate comes from the official FRED series, so
-    // Yahoo being off does not hold it back. A currency FRED does not publish
+    // The demo holds USD, whose rate comes from the official H.10 file, so
+    // Yahoo being off does not hold it back. A currency H.10 does not publish
     // would still need Yahoo, and the dashboard would say so.
     delete process.env.FENHAO_OFFLINE;
     const { open } = await import('../src/db.js');
     const { dashboard } = await import('../src/web/pages.js');
-    const { fredCovers } = await import('../src/fred.js');
-    if (!fredCovers('USD', 'TWD') || !fredCovers('JPY', 'TWD') || fredCovers('PHP', 'TWD') || !fredCovers('TWD', 'USD') || !fredCovers('EUR', 'GBP')) fail('fredCovers is wrong about USD / JPY / PHP');
+    const { h10Covers } = await import('../src/h10.js');
+    if (!h10Covers('USD', 'TWD') || !h10Covers('JPY', 'TWD') || h10Covers('PHP', 'TWD') || !h10Covers('TWD', 'USD') || !h10Covers('EUR', 'GBP')) fail('h10Covers is wrong about USD / JPY / PHP');
     const db = open();
     try {
       const needs = S.disabledNeeds(db);
@@ -341,80 +341,247 @@ async function sourceGating(): Promise<void> {
 }
 
 /**
- * The official FX source (fred.ts), against fixture CSVs instead of the network:
- * quote direction of each series, the cross through USD, holidays skipped (never
- * zero, the last known rate carries), provenance, and precedence over other
- * sources' rows.
+ * The official FX source (h10.ts), against a made-up release file instead of the
+ * network: quote direction of each series, the cross through USD, holidays skipped
+ * (never zero, the last known rate carries), provenance, revisions, and precedence
+ * over other sources' rows. Then the Treasury CSV the 10-year rate comes from.
  */
-async function fredFx(home: string): Promise<void> {
-  console.log('\n▸ official FX (FRED H.10, fixture)');
+async function officialRates(home: string): Promise<void> {
+  console.log('\n▸ official FX and Treasury rates (fixtures)');
   const { open } = await import('../src/db.js');
-  const { refreshFredFx, parseFredCsv } = await import('../src/fred.js');
+  const { refreshH10Fx, H10_URL } = await import('../src/h10.js');
+  const { fetchTreasury10Y, parseTreasuryCsv } = await import('../src/rates.js');
   const { fxTable, fxDetail } = await import('../src/networth.js');
   const D = await import('../src/decimal.js');
-  const csv = (id: string, rows: string) => `observation_date,${id}\n${rows.trim().replace(/^\s+/gm, '')}\n`;
-  const FIXTURES: Record<string, string> = {
-    // TWD per USD. 10-12 is a US holiday: FRED writes '.'.
-    DEXTAUS: csv('DEXTAUS', `
-      2026-10-08,32.0000
-      2026-10-09,32.5000
-      2026-10-12,.
-      2026-10-13,32.4000`),
-    // JPY per USD; empty cell the way multi-series downloads write it.
-    DEXJPUS: csv('DEXJPUS', `
-      2026-10-08,150.00
-      2026-10-09,
-      2026-10-13,160.00`),
+  const { h10Xml, h10Zip, zip } = await import('./h10-fixture.js');
+  const { crc32 } = await import('../src/unzip.js');
+  const TWD: Array<[string, string | null]> = [
+    ['2026-06-01', '30.0000'],
+    ['2026-09-01', '31.0000'],
+    ['2026-10-08', '32.0000'],
+    ['2026-10-09', '32.5000'],
+    ['2026-10-12', null], // a US holiday
+    ['2026-10-13', '32.4000'],
+  ];
+  const file = {
+    // The monthly series sits next to the daily one; the name tells them apart.
+    'RXI_N.M.TA': [['2026-10-31', '99.0000']] as typeof TWD,
+    'RXI_N.B.TA': TWD,
+    'RXI_N.B.JA': [['2026-10-08', '150.00'], ['2026-10-09', null], ['2026-10-13', '160.00']] as typeof TWD,
     // USD per EUR: the other direction.
-    DEXUSEU: csv('DEXUSEU', `
-      2026-10-08,1.1000
-      2026-10-09,1.2000
-      2026-10-13,1.1500`),
+    'RXI$US_N.B.EU': [['2026-10-08', '1.1000'], ['2026-10-09', '1.2000'], ['2026-10-13', '1.1500']] as typeof TWD,
   };
+  let answer: () => Response = () => new Response(h10Zip(file));
   const requested: string[] = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown) => {
-    const url = new URL(String(input));
-    const id = url.searchParams.get('id') ?? '';
-    requested.push(`${id}@${url.searchParams.get('cosd') ?? ''}`);
-    const body = FIXTURES[id];
-    return new Response(body ?? 'not found', { status: body ? 200 : 404 });
+    requested.push(String(input));
+    return answer();
   }) as typeof fetch;
-  const db = open(join(home, 'fred-check.sqlite'));
+  const db = open(join(home, 'h10-check.sqlite'));
   try {
     for (const c of ['TWD', 'USD', 'JPY', 'EUR', 'GBP', 'XAU'])
       db.prepare('INSERT OR IGNORE INTO currencies (code, name) VALUES (?, ?)').run(c, c);
-    if (parseFredCsv(FIXTURES.DEXTAUS!).length !== 3) fail('parseFredCsv did not skip the holiday');
-    // A rate another source wrote for the same date is left alone.
-    db.prepare("INSERT INTO fx_rates (date, base, quote, rate, source) VALUES ('2026-10-13', 'EUR', 'TWD', '40', 'yahoo')").run();
-    const r = await refreshFredFx(db, ['USD', 'JPY', 'EUR', 'GBP', 'XAU'], { from: '2026-10-01', pause: 0 });
-    const rate = (c: string, d: string) =>
-      (db.prepare("SELECT rate, source FROM fx_rates WHERE base = ? AND quote = 'TWD' AND date = ?").get(c, d) as
-        | { rate: string; source: string }
-        | undefined);
+    const seed = db.prepare("INSERT INTO fx_rates (date, base, quote, rate, source) VALUES (?, ?, 'TWD', ?, ?)");
+    // A rate another source wrote for the same date is left alone. What FRED wrote stays
+    // as it is when the Board says the same, and gives way when the Board revised it.
+    seed.run('2026-10-13', 'EUR', '40', 'yahoo');
+    seed.run('2026-10-08', 'EUR', '35.200000', 'fred:DEXTAUS/DEXUSEU');
+    seed.run('2026-10-09', 'EUR', '38.000000', 'fred:DEXTAUS/DEXUSEU');
+    const all = () => JSON.stringify(db.prepare('SELECT * FROM fx_rates ORDER BY base, quote, date').all());
+
+    // A file that cannot be read whole writes nothing and says why for each currency.
+    const good = h10Zip(file);
+    const before = all();
+    if (crc32(Buffer.from('123456789')) !== 0xcbf43926) fail('CRC-32 is not the ZIP one');
+    const xml = h10Xml(file);
+    const withXml = (text: string) => () => new Response(zip({ 'H10_data.xml': text }));
+    const altered = zip({ 'H10_data.xml': xml }, true);
+    altered.write('39', altered.indexOf('32.5000'), 'latin1');
+    // Same length, another checksum in the directory.
+    const mismatched = Buffer.from(good);
+    mismatched.writeUInt32LE(1, mismatched.lastIndexOf('PK\x01\x02', undefined, 'latin1') + 16);
+    const twdOnly = (obs: string) => `<?xml version="1.0"?><m:G><kf:Series SERIES_NAME="RXI_N.B.TA">${obs}</kf:Series></m:G>`;
+    const obsTag = (date: string, value: string) => `<frb:Obs OBS_STATUS="A" OBS_VALUE="${value}" TIME_PERIOD="${date}" />`;
+    const broken: Array<[string, () => Response]> = [
+      ['one digit changed', () => new Response(altered)],
+      ['a wrong checksum', () => new Response(mismatched)],
+      // TWD runs into JPY: 150 yen would be filed as the dollar's price in Taiwan dollars.
+      ['a lost closing tag', withXml(xml.replace(/(RXI_N\.B\.TA"[\s\S]*?)<\/kf:Series>/, '$1'))],
+      ['an empty base series before another', withXml(xml.replace(/(SERIES_NAME="RXI_N\.B\.TA"[^>]*)>[\s\S]*?<\/kf:Series>/, '$1/>'))],
+      ['no end of the document', withXml(xml.replace('</message:MessageGroup>', ''))],
+      ['a rate inside a comment', withXml(twdOnly(`<!-- ${obsTag('2026-10-08', '39')} -->${obsTag('2026-10-09', '32')}`))],
+      ['a base series twice', withXml(xml.replace(/<kf:Series [^>]*RXI_N\.B\.TA[\s\S]*?<\/kf:Series>/, '$&$&'))],
+      ['two values for one day', withXml(twdOnly(obsTag('2026-10-08', '32') + obsTag('2026-10-08', '150')))],
+      ['a day that does not exist', withXml(twdOnly(obsTag('2026-02-30', '32')))],
+      ['a value that is not a number', withXml(twdOnly(obsTag('2026-10-08', 'x')))],
+      ['an error page', () => new Response('<html>', { status: 406 })],
+      ['HTML with status 200', () => new Response('<html>'.repeat(50))],
+      ['a cut-off archive', () => new Response(good.subarray(0, good.length - 60))],
+      ['an archive without the data', () => new Response(zip({ 'other.xml': 'x' }))],
+      ['data that stops in the middle', () => new Response(zip({ 'H10_data.xml': '<kf:Series SERIES_NAME="RXI_N.B.TA"><frb:Obs OBS_STATUS="A" OBS_VALUE="1" TIME_PERIOD="2026-10-08" />' }))],
+      ['a file without the base currency', () => new Response(h10Zip({ 'RXI_N.B.JA': file['RXI_N.B.JA'] }))],
+    ];
+    for (const [what, res] of broken) {
+      answer = res;
+      const r = await refreshH10Fx(db, ['USD', 'JPY'], { from: '2026-10-01' });
+      if (r.pairs.length || r.failed.length !== 2 || r.failed.some((f) => !f.error)) fail(`H.10, ${what}: ${JSON.stringify(r)}`);
+      if (all() !== before) fail(`H.10, ${what}: rates were written`);
+    }
+    answer = () => new Response(h10Zip(file));
+
+    requested.length = 0;
+    const r = await refreshH10Fx(db, ['USD', 'JPY', 'EUR', 'GBP', 'XAU'], { from: '2026-10-01' });
     const expect = (c: string, d: string, want: string | null, source?: string) => {
-      const got = rate(c, d);
-      if ((got?.rate ?? null) !== want) fail(`FRED ${c} ${d}: got ${got?.rate ?? 'none'}, want ${want ?? 'none'}`);
-      if (source && got && got.source !== source) fail(`FRED ${c} ${d}: source ${got.source}, want ${source}`);
+      const got = db.prepare("SELECT rate, source FROM fx_rates WHERE base = ? AND quote = 'TWD' AND date = ?").get(c, d) as { rate: string; source: string } | undefined;
+      if ((got?.rate ?? null) !== want) fail(`H.10 ${c} ${d}: got ${got?.rate ?? 'none'}, want ${want ?? 'none'}`);
+      if (source && got && got.source !== source) fail(`H.10 ${c} ${d}: source ${got.source}, want ${source}`);
     };
-    expect('USD', '2026-10-09', '32.500000', 'fred:DEXTAUS');
+    expect('USD', '2026-10-09', '32.500000', 'h10:RXI_N.B.TA');
     expect('USD', '2026-10-12', null);
-    expect('JPY', '2026-10-08', D.toString(D.div(D.parse('32'), D.parse('150')), 6), 'fred:DEXTAUS/DEXJPUS');
+    expect('USD', '2026-10-31', null);
+    expect('USD', '2026-09-01', null);
+    expect('JPY', '2026-10-08', D.toString(D.div(D.parse('32'), D.parse('150')), 6), 'h10:RXI_N.B.TA/RXI_N.B.JA');
     expect('JPY', '2026-10-09', null);
-    expect('EUR', '2026-10-09', '39.000000', 'fred:DEXTAUS/DEXUSEU');
+    expect('EUR', '2026-10-08', '35.200000', 'fred:DEXTAUS/DEXUSEU');
+    expect('EUR', '2026-10-09', '39.000000', 'h10:RXI_N.B.TA/RXI$US_N.B.EU');
     expect('EUR', '2026-10-13', '40', 'yahoo');
+    // What the refresh shows is what the ledger holds, not what was downloaded and turned down.
+    const eur = r.pairs.find((p) => p.currency === 'EUR')!;
+    if (JSON.stringify([eur.latest, eur.points, eur.previous]) !== JSON.stringify([{ date: '2026-10-13', rate: '40', source: 'yahoo' }, 1, '39.000000'])) fail(`H.10 result beside a Yahoo rate: ${JSON.stringify(eur)}`);
     if (!r.unsupported.includes('XAU')) fail(`XAU not reported unsupported: ${JSON.stringify(r)}`);
-    if (!r.failed.some((f) => f.currency === 'GBP')) fail('a series that 404s is not reported as failed');
-    if (requested.filter((x) => x.startsWith('DEXTAUS@')).length !== 1) fail(`anchor series fetched more than once: ${requested}`);
+    if (r.failed.map((f) => f.currency).join() !== 'GBP') fail(`a series the file lacks is not reported as failed: ${JSON.stringify(r.failed)}`);
+    if (requested.join() !== H10_URL) fail(`one file should serve every currency: ${requested}`);
     // The holiday carries the last known rate; it never reads as zero or missing.
     const onHoliday = fxTable(db, '2026-10-12').get('USD');
     if (onHoliday !== D.parse('32.5')) fail(`USD on the holiday: ${onHoliday === undefined ? 'missing' : D.toString(onHoliday)}`);
     if (fxDetail(db).get('USD')?.date !== '2026-10-13') fail('fxDetail does not carry the rate date');
-    // A second run re-reads from two weeks before the last stored rate (revisions).
-    requested.length = 0;
-    await refreshFredFx(db, ['USD'], { pause: 0 });
-    if (requested[0] !== 'DEXTAUS@2026-09-29') fail(`incremental start: ${requested}`);
-    ok('quote directions, USD cross, holidays, provenance and precedence');
+    // A later run takes over what the Board revised in the last two months, and no more.
+    TWD[0]![1] = '30.5000';
+    TWD[1]![1] = '31.5000';
+    TWD[3]![1] = '32.6000';
+    await refreshH10Fx(db, ['USD']);
+    expect('USD', '2026-06-01', null);
+    expect('USD', '2026-09-01', '31.500000');
+    expect('USD', '2026-10-09', '32.600000');
+    // Pairs with nothing to store are failures, whoever asks.
+    answer = () => new Response(h10Zip({ 'RXI_N.B.TA': [['2026-10-08', '0.0000001'], ['2026-10-13', '32.4000']], 'RXI_N.B.JA': [['2026-10-09', '150.00']] }));
+    const snapshot = all();
+    const none = await refreshH10Fx(db, ['USD', 'JPY'], { from: '2026-10-01' });
+    if (none.pairs.length || none.failed.length !== 2 || all() !== snapshot) fail(`H.10, a rate of zero or none: ${JSON.stringify(none)}`);
+    // Multiplied before dividing: 1400 x 1.1005, by hand. And a base quoted the other way round.
+    db.prepare("INSERT OR IGNORE INTO currencies (code, name) VALUES ('KRW', 'KRW')").run();
+    const based = async (base: string, c: string, data: Parameters<typeof h10Zip>[0]) => {
+      db.prepare("INSERT INTO meta (key, value) VALUES ('base_currency', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(base);
+      answer = () => new Response(h10Zip(data));
+      return (await refreshH10Fx(db, [c], { from: '2026-10-01' })).pairs[0]?.latest.rate;
+    };
+    const legs = { 'RXI_N.B.KO': [['2026-10-08', '1400.00']], 'RXI$US_N.B.EU': [['2026-10-08', '1.1005']], 'RXI$US_N.B.UK': [['2026-10-08', '1.3206']] } as Parameters<typeof h10Zip>[0];
+    const crosses = [await based('KRW', 'EUR', legs), await based('EUR', 'GBP', legs), await based('EUR', 'USD', legs), await based('EUR', 'KRW', legs)];
+    // 1 / 142.44 is just under 0.0070205: rounded once, not through nine places.
+    const jpy = await based('USD', 'JPY', { 'RXI_N.B.JA': [['2026-10-08', '142.44']] });
+    if (jpy !== '0.007020') fail(`H.10, rounded twice: ${jpy}`);
+
+    // What FRED supplied: kept when the Board says the same, by the old arithmetic or the
+    // new, and replaced when the Board changed it, even by one in the last place.
+    const supplied = async (what: string, base: string, c: string, rate: string, data: Parameters<typeof h10Zip>[0], want: [rate: string, kept: boolean]) => {
+      const row = () => db.prepare("SELECT rate, source FROM fx_rates WHERE base = ? AND quote = ? AND date = '2026-10-08'").get(c, base) as { rate: string; source: string };
+      db.prepare('DELETE FROM fx_rates WHERE base = ? AND quote = ?').run(c, base);
+      db.prepare("INSERT INTO fx_rates (date, base, quote, rate, source) VALUES ('2026-10-08', ?, ?, ?, 'fred:OLD')").run(c, base, rate);
+      for (const points of [want[1] ? 0 : 1, 0]) {
+        db.prepare("INSERT INTO meta (key, value) VALUES ('base_currency', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(base);
+        answer = () => new Response(h10Zip(data));
+        const ran = (await refreshH10Fx(db, [c], { from: '2026-10-01' })).pairs[0]!;
+        const got = row();
+        if (got.rate !== want[0] || got.source.startsWith('fred:') !== want[1] || ran.points !== points || ran.latest.rate !== got.rate || ran.latest.source !== got.source)
+          fail(`FRED row, ${what} (${points}): ${JSON.stringify([got, ran])}`);
+      }
+    };
+    const yen = (v: string) => ({ 'RXI_N.B.JA': [['2026-10-08', v]] }) as Parameters<typeof h10Zip>[0];
+    await supplied('unchanged', 'USD', 'JPY', '0.006667', yen('150.00'), ['0.006667', true]);
+    await supplied('a small revision', 'USD', 'JPY', '0.006667', yen('149.98'), ['0.006668', false]);
+    await supplied('a small revision, the other way', 'JPY', 'USD', '150.000000', yen('149.98'), ['149.980000', false]);
+    await supplied('the same number written shorter', 'TWD', 'EUR', '35.2', { 'RXI_N.B.TA': [['2026-10-08', '32.0000']], 'RXI$US_N.B.EU': [['2026-10-08', '1.1000']] }, ['35.2', true]);
+    await supplied('the old rounding', 'KRW', 'EUR', '1540.699999', legs, ['1540.699999', true]);
+
+    // Another process stores a rate just before the write: it stands, and is what is reported.
+    const other = open(join(home, 'h10-check.sqlite'));
+    const begin = db.transaction.bind(db);
+    other.pragma('busy_timeout = 0');
+    for (const [what, before, theirs] of [['an empty day', null, 'yahoo'], ['a planned revision', 'fred:OLD', 'yahoo'], ['a planned revision', 'fred:OLD', 'manual']] as const) {
+      db.prepare("DELETE FROM fx_rates WHERE base = 'JPY' AND quote = 'USD'").run();
+      if (before) db.prepare("INSERT INTO fx_rates (date, base, quote, rate, source) VALUES ('2026-10-08', 'JPY', 'USD', '0.005000', ?)").run(before);
+      await based('USD', 'GBP', legs);
+      answer = () => new Response(h10Zip(yen('150.00')));
+      db.transaction = ((f: () => unknown) => {
+        other.prepare("INSERT INTO fx_rates (date, base, quote, rate, source) VALUES ('2026-10-08', 'JPY', 'USD', '0.0071', ?) ON CONFLICT DO UPDATE SET rate = excluded.rate, source = excluded.source").run(theirs);
+        return begin(() => {
+          // Locked from the first read: nobody else can write until this commits.
+          let locked = false;
+          try {
+            other.exec('BEGIN IMMEDIATE; ROLLBACK');
+          } catch {
+            locked = true;
+          }
+          if (!locked) fail('H.10 reads the stored rates before it holds the write lock');
+          return f();
+        });
+      }) as typeof db.transaction;
+      const raced = (await refreshH10Fx(db, ['JPY'], { from: '2026-10-01' })).pairs[0];
+      db.transaction = begin as typeof db.transaction;
+      const row = db.prepare("SELECT rate, source FROM fx_rates WHERE base = 'JPY' AND quote = 'USD'").all();
+      if (JSON.stringify(row) !== JSON.stringify([{ rate: '0.0071', source: theirs }]) || raced?.points !== 0 || raced.latest.source !== theirs || raced.latest.rate !== '0.0071')
+        fail(`H.10, ${what} taken by another process: ${JSON.stringify([row, raced])}`);
+    }
+    other.close();
+    db.prepare("DELETE FROM fx_rates WHERE quote = 'USD'").run();
+    if (crosses.join() !== '1540.700000,1.200000,0.908678,0.000649') fail(`H.10 crosses: ${crosses}`);
+    answer = () => new Response(h10Zip(file));
+    db.prepare("INSERT INTO meta (key, value) VALUES ('base_currency', 'USD') ON CONFLICT(key) DO UPDATE SET value = 'USD'").run();
+    await refreshH10Fx(db, ['EUR', 'JPY'], { from: '2026-10-08' });
+    const usd = db.prepare("SELECT base, rate, source FROM fx_rates WHERE quote = 'USD' AND date = '2026-10-08' ORDER BY base").all();
+    if (JSON.stringify(usd) !== JSON.stringify([{ base: 'EUR', rate: '1.100000', source: 'h10:RXI$US_N.B.EU' }, { base: 'JPY', rate: '0.006667', source: 'h10:RXI_N.B.JA' }])) fail(`H.10 with a USD base: ${JSON.stringify(usd)}`);
+
+    // Treasury: the column is found by name, because years differ in which ones they have.
+    const csv: Record<string, string> = {
+      2025: 'Date,"1 Mo","1.5 Month","10 Yr","30 Yr"\n12/31/2025,3.74,3.75,4.18,4.84\n12/30/2025,3.70,,4.14,4.81',
+      2026: 'Date,"1 Mo","10 Yr"\n01/05/2026,3.70,4.20\n01/02/2026,3.72,',
+    };
+    globalThis.fetch = (async (input: unknown) => {
+      const y = new URL(String(input)).searchParams.get('field_tdr_date_value')!;
+      return new Response(csv[y] ?? 'not found', { status: csv[y] ? 200 : 404 });
+    }) as typeof fetch;
+    const got = async (from: string, today: string) => (await fetchTreasury10Y(from, today)).map((p) => `${p.date} ${D.toString(p.rate, 4)}`).join();
+    const want = '2025-12-31 0.0418,2026-01-05 0.0420';
+    if ((await got('2025-12-31', '2026-03-01')) !== want) fail(`Treasury: ${await got('2025-12-31', '2026-03-01')}`);
+    if ((await got('2026-01-03', '2027-01-04')) !== '2026-01-05 0.0420') fail('Treasury: a new year without a file yet is not an error');
+    if ((await got('2026-01-03', '2027-03-01').catch((e: Error) => e.message)) !== 'HTTP 404') fail('Treasury: a missing year was passed over');
+    if ((await got('2026-01-03', '2027-01-07').catch((e: Error) => e.message)) !== '2026-01-05 0.0420') fail('Treasury: the seventh of January is still the first week');
+    if ((await got('2026-01-03', '2027-01-08').catch((e: Error) => e.message)) !== 'HTTP 404') fail('Treasury: a year without a file after its first week was passed over');
+    if ((await got('2024-12-31', '2026-01-05').catch((e: Error) => e.message)) !== 'HTTP 404') fail('Treasury: a missing earlier year was passed over in January');
+    csv[2025] = 'Date,"1 Mo","10 Yr"';
+    if (!/2025/.test(await got('2025-12-31', '2026-03-01').catch((e: Error) => e.message))) fail('Treasury: an empty earlier year was passed over');
+    const head = 'Date,"1 Mo","10 Yr","30 Yr"\n';
+    const bad: Array<[string, string]> = [
+      ['a page that is not the CSV', '<!doctype html>'],
+      ['a row with one cell missing', `${head}03/16/2026,4.10,4.80`],
+      ['a column twice', 'Date,"10 Yr","10 Yr"\n03/16/2026,4.10,4.80'],
+      ['a day that does not exist', `${head}02/30/2026,3.7,4.1,4.8`],
+      ['another year', `${head}03/16/2025,3.7,4.1,4.8`],
+      ['a day to come', `${head}03/18/2026,3.7,4.1,4.8`],
+      ['two values for one day', `${head}03/16/2026,3.7,4.1,4.8\n03/16/2026,3.7,4.2,4.8`],
+      ['a value that is not a number', `${head}03/16/2026,3.7,x,4.8`],
+    ];
+    for (const [what, text] of bad) {
+      let read = true;
+      try {
+        parseTreasuryCsv(text, 2026, '2026-03-17');
+      } catch {
+        read = false;
+      }
+      if (read) fail(`Treasury: ${what} was accepted`);
+    }
+    ok('quote directions, USD cross, holidays, provenance, revisions, precedence, broken files, Treasury years');
   } finally {
     globalThis.fetch = realFetch;
     db.close();
@@ -559,14 +726,14 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
     if (r.status !== 0 || base?.value !== 'USD') fail(`demo on an empty ledger: exit ${r.status}, base ${base?.value}\n${r.out}`);
   }
 
-  // FRED and bluegamma fixtures; a request the case does not expect shows in `requested`.
+  // Treasury and bluegamma fixtures; a request the case does not expect shows in `requested`.
   const requested: string[] = [];
   const realFetch = globalThis.fetch;
   const savedSources = process.env[ENV_VAR];
   globalThis.fetch = (async (input: unknown) => {
     const { hostname } = new URL(String(input));
     requested.push(hostname);
-    if (hostname === 'fred.stlouisfed.org') return new Response('observation_date,DGS10\n2026-11-05,3.99\n2026-11-06,4.00\n2026-11-09,4.01\n');
+    if (hostname === 'home.treasury.gov') return new Response('Date,"10 Yr"\n11/09/2026,4.01\n11/06/2026,4.00\n11/05/2026,3.99\n');
     if (hostname === 'www.bluegamma.io') return new Response('<td>6 Nov 2026</td><td>3.80%</td>');
     return new Response('not found', { status: 404 });
   }) as typeof fetch;
@@ -592,7 +759,7 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
         const o = await refreshReferenceRates(own);
         const monday = rates(own).find((x) => x.date === '2026-11-09');
         const want = sources ? '0.038100' : '0.039100';
-        if (o.invented || o.observed !== (sources ? 1 : 0) || monday?.rate !== want || !monday.source.startsWith('estimated:DGS10'))
+        if (o.invented || o.observed !== (sources ? 1 : 0) || monday?.rate !== want || !monday.source.startsWith('estimated:UST10Y'))
           fail(`ordinary rate refresh with sources "${sources}": ${JSON.stringify(monday)}, ${o.observed} observed`);
       } finally {
         own.close();
@@ -4388,8 +4555,14 @@ async function main(): Promise<void> {
     await (await import('./check-opening.js')).checkOpening(home, base);
     (await import('./check-fixed-ledger.js')).checkFixedLedger(home);
     (await import('./check-distributions.js')).checkDistributions(home);
-    await fredFx(home);
+    await officialRates(home);
     await demoIsolation(home, env);
+    console.log('\n▸ quote refresh (canned answers)');
+    {
+      const problems = await (await import('./check-refresh.js')).checkRefresh(home, APP, env);
+      for (const p of problems) fail(`refresh: ${p}`);
+      if (!problems.length) ok('time limit on every request, quick re-run asks only what failed, force, untraded stock, reference-rate gaps');
+    }
     await csvImport(home);
     await bookImport(home, base);
     await statementImport(home, env, base);
@@ -5059,7 +5232,7 @@ async function dividendAnnouncements(home: string): Promise<void> {
     };
     const bank = account('Example bank', 'cash');
     const hold = (code: string, board = 'tpex') => {
-      const acct = account(`Example holding ${code}`, 'equity');
+      const acct = account(`Example holding ${code} ${board}`, 'equity');
       const sid = Number(
         db.prepare("INSERT INTO securities (name, asset_class, currency, quote_symbol, quote_source, auto_quote) VALUES (?, 'equity', 'TWD', ?, ?, 0)")
           .run(`Example ${code}`, code, board).lastInsertRowid,
@@ -5116,6 +5289,44 @@ async function dividendAnnouncements(home: string): Promise<void> {
     if (!second.includes('7777 2031-03-10 in_flight')) fail(`a pending 息 the later table omits was removed: ${second}`);
     if (!second.includes('4444 2030-09-01')) fail(`an unidentified zero forecast was removed: ${second}`);
     if (!second.includes('4444 2030-08-01') || !second.includes('6666 2031-04-10 upcoming')) fail(`calendar after the second table: ${second}`);
+
+    // A forecast beside what Yahoo observed on the same day: the cash Yahoo saw stands,
+    // the shares only the board reports are taken. One code on both boards, in either
+    // order of creation, goes to its own board; a holding that moved boards is still found.
+    const [tseFirst, otcSecond] = [hold('9001', 'twse'), hold('9001', 'tpex')];
+    const [otcFirst, tseSecond] = [hold('9002', 'tpex'), hold('9002', 'twse')];
+    const moved = hold('9003', 'twse');
+    for (const sid of [tseFirst, tseSecond]) put.run(sid, '2031-03-18', '2.000000', '0', 'yahoo');
+    const row = (code: string, date: string, cash: string, board = 'twse') =>
+      ({ code, exDate: date, cash: D.parse(cash), stock: D.parse('0.5'), source: `${board}-forecast` }) as (typeof later.events)[number];
+    await refreshDividends(db, { announced: { rights: [], events: [
+      row('9001', '2031-03-18', '1.5'), row('9002', '2031-03-18', '1.5'),
+      row('9001', '2031-03-19', '3'), row('9002', '2031-03-19', '4', 'tpex'), row('9003', '2031-03-19', '5', 'tpex'),
+    ] } });
+    const rowsOf = (sid: number) => (db.prepare('SELECT ex_date, cash_per_share, stock_per_share, source FROM dividend_events WHERE security_id = ? ORDER BY ex_date').raw().all(sid) as string[][]).map((x) => x.join(' ')).join('; ');
+    const seen = '2031-03-18 2.000000 0.500000 yahoo';
+    for (const [what, sid, expected] of [
+      ['listed, lower id', tseFirst, `${seen}; 2031-03-19 3.000000 0.500000 twse-forecast`],
+      ['its namesake on the other board', otcSecond, ''],
+      ['listed, higher id', tseSecond, seen],
+      ['OTC, lower id', otcFirst, '2031-03-19 4.000000 0.500000 tpex-forecast'],
+      ['moved boards', moved, '2031-03-19 5.000000 0.500000 tpex-forecast'],
+    ] as const)
+      if (rowsOf(sid) !== expected) fail(`forecast beside an observed dividend, ${what}: ${rowsOf(sid)}`);
+    const paid = dividendCalendar(db, { today: '2031-03-20' }).find((r) => r.securityId === tseFirst && r.exDate === '2031-03-18');
+    if (!paid || D.toString(paid.cash, 2) !== '2000.00' || D.toString(paid.bonusShares, 0) !== '50') fail(`calendar amounts beside a forecast: ${paid && [D.toString(paid.cash, 2), D.toString(paid.bonusShares, 0)]}`);
+
+    // Yahoo reads the day later, when the board no longer lists it: its cash, the announced shares.
+    db.prepare("UPDATE securities SET quote_source = 'manual' WHERE id <> ?").run(moved);
+    const realFetch = globalThis.fetch;
+    process.env.FENHAO_UNOFFICIAL_QUOTES = 'yahoo';
+    globalThis.fetch = (async () => Response.json({ chart: { result: [{ events: { dividends: { a: { date: Date.UTC(2031, 2, 19, 1) / 1000, amount: 4.8 } } } }] } })) as typeof fetch;
+    try {
+      await refreshDividends(db, { announced: null });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    if (rowsOf(moved) !== '2031-03-19 4.800000 0.500000 yahoo') fail(`observed dividend over a forecast with shares: ${rowsOf(moved)}`);
   } finally {
     if (saved === undefined) delete process.env.FENHAO_UNOFFICIAL_QUOTES;
     else process.env.FENHAO_UNOFFICIAL_QUOTES = saved;

@@ -1,5 +1,5 @@
 {
-  "美股、港股報價、當日匯率（預設用官方 FRED H.10）、歷史價格、除息紀錄": "US and HK stock prices, same-day FX rates (official FRED H.10 by default), price history, dividend history",
+  "美股、港股報價、當日匯率（預設用官方的聯準會 H.10）、歷史價格、除息紀錄": "US and HK stock prices, same-day FX rates (official Federal Reserve H.10 by default), price history, dividend history",
   "FT 基金頁": "FT fund pages",
   "境外基金淨值": "offshore fund NAVs",
   "public.com 債券頁": "public.com bond pages",
@@ -15,5 +15,9 @@
     "one": "{n} bond price",
     "other": "{n} bond prices"
   },
-  "參考利率 {list}": "reference rates {list}"
+  "參考利率 {list}": "reference rates {list}",
+  "{n} 秒內沒有回應": {
+    "one": "no answer within {n} second",
+    "other": "no answer within {n} seconds"
+  }
 }

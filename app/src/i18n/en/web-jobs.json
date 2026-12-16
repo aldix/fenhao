@@ -66,5 +66,11 @@
   },
   "這次沒有抓到任何報價。": "No prices were fetched this time.",
   "{name}：{error}": "{name}: {error}",
-  "　": " · "
+  "　": " · ",
+  "{n} 項在 {minutes} 分鐘內剛抓過，這次沒有重抓。": {
+    "one": "{n} item was fetched within the last {minutes} minutes and was left as it is.",
+    "other": "{n} items were fetched within the last {minutes} minutes and were left as they are."
+  },
+  "全部重抓": "Fetch everything",
+  "當天沒有成交，沿用上次的收盤價：{list}": "Not traded that day, last close kept: {list}"
 }

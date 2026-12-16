@@ -272,5 +272,10 @@
   "末四碼 {cards} 的帳戶還沒確認，整份帳單都不新增。": "The account for the card ending {cards} is not confirmed yet, so nothing on this statement is added.",
   "用法: npm run tdcc -- <集保存摺.pdf> [第二份.pdf] [--password-file 檔案]": "Usage: npm run tdcc -- <tdcc-passbook.pdf> [second.pdf] [--password-file FILE]",
   "這家銀行的帳單，自扣只在網頁 /import/statement 確認卡片帳戶、按「套用對應」時更新；命令列不會改。": "For this bank's statements the autopay changes only on the web (/import/statement), when the card accounts are confirmed with Apply mapping; the command line leaves it.",
-  "末四碼 {cards} 沒有用 --account 指定帳戶，自扣沒有更新：要更新自扣，請用 --account 末四碼=帳戶ID 指定每張卡。": "No --account names the account for card ending {cards}, so the autopay was not updated: to update it, name every card with --account LAST4=ID."
+  "末四碼 {cards} 沒有用 --account 指定帳戶，自扣沒有更新：要更新自扣，請用 --account 末四碼=帳戶ID 指定每張卡。": "No --account names the account for card ending {cards}, so the autopay was not updated: to update it, name every card with --account LAST4=ID.",
+  "{n} 項在 {minutes} 分鐘內剛抓過，這次沒有重抓（--force 全部重抓）": {
+    "one": "{n} item was fetched within the last {minutes} minutes and was left as it is (--force fetches everything)",
+    "other": "{n} items were fetched within the last {minutes} minutes and were left as they are (--force fetches everything)"
+  },
+  "當天沒有成交，沿用上次的收盤價：{list}": "Not traded that day, last close kept: {list}"
 }

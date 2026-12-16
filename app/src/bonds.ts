@@ -15,7 +15,8 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { addMonths } from './recurring.js';
 import { PAGE_HEADERS, fetchHtml } from './market.js';
-import { requireSource, sourceEnabled } from './sources.js';
+import { errorText, requireSource, sourceEnabled } from './sources.js';
+import type { RunLog } from './runlog.js';
 import { array, bool, date, dec, int, loadSeed, nullable, object, optional, str, type Spec } from './seedfile.js';
 import {
   adopt,
@@ -503,11 +504,11 @@ export interface BondRefreshResult {
   disabled: string[];
 }
 
-export async function refreshBondPrices(db: DB): Promise<BondRefreshResult> {
+export async function refreshBondPrices(db: DB, log?: RunLog): Promise<BondRefreshResult> {
   const today = new Date().toISOString().slice(0, 10);
   const rows = db
-    .prepare('SELECT b.account_id, b.quote_url, a.name FROM bond_terms b JOIN accounts a ON a.id = b.account_id')
-    .all() as Array<{ account_id: number; quote_url: string | null; name: string }>;
+    .prepare('SELECT b.account_id, b.quote_url, b.market_price, b.market_price_date, a.name FROM bond_terms b JOIN accounts a ON a.id = b.account_id')
+    .all() as Array<{ account_id: number; quote_url: string | null; market_price: string | null; market_price_date: string | null; name: string }>;
   const put = db.prepare(
     `UPDATE bond_terms SET market_price = ?, market_ytm = ?, market_price_date = ?, price_source = 'public.com'
       WHERE account_id = ?`,
@@ -523,12 +524,23 @@ export async function refreshBondPrices(db: DB): Promise<BondRefreshResult> {
       out.disabled.push(r.name);
       continue;
     }
+    // Reused only while the bond still shows what this page said: a changed address, a
+    // cleared or a typed price is a reason to ask again.
+    const subject = String(r.account_id);
+    const wrote = (price: string | null, date: string | null) => JSON.stringify([r.quote_url, price, date]);
+    if (log?.recent('public.com', subject)?.detail === wrote(r.market_price, r.market_price_date)) {
+      log!.reuse();
+      continue;
+    }
     try {
       const q = await fetchBondQuote(r.quote_url);
       put.run(q.price, q.ytm, today, r.account_id);
+      log?.ok('public.com', subject, wrote(q.price, today));
       out.updated.push({ account: r.name, price: q.price, ytm: q.ytm });
     } catch (e) {
-      out.failed.push({ account: r.name, error: e instanceof Error ? e.message : String(e) });
+      const error = errorText(e);
+      log?.fail('public.com', subject, error);
+      out.failed.push({ account: r.name, error });
     }
     // Two to three seconds between requests to one host: 600 ms was fast
     // enough to hit its rate limit.

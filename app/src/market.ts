@@ -14,7 +14,8 @@
  * Requests carry the runtime's default headers plus an `Accept` for the content
  * type expected. No source here needs anything else to answer a plain request.
  */
-import { requireSource } from './sources.js';
+import { t } from './i18n/index.js';
+import { errorText, fetchInTime, isTimeout, requireSource } from './sources.js';
 
 const JSON_HEADERS: Record<string, string> = { Accept: 'application/json' };
 
@@ -72,7 +73,7 @@ async function fetchWith<T>(
   for (let i = 0; i < attempts; i++) {
     let wait = backoff;
     try {
-      const res = await fetch(url, { headers });
+      const res = await fetchInTime(url, { headers });
       if (res.ok) return await read(res);
       lastError = `HTTP ${res.status}`;
       const retryable = res.status === 429 || res.status >= 500 || (retry404 && res.status === 404);
@@ -81,7 +82,9 @@ async function fetchWith<T>(
       // A throw here is a dropped connection, never a refusal -- always worth
       // another go. An abort is the exception: somebody asked us to stop.
       if (e instanceof Error && e.name === 'AbortError') throw e;
-      lastError = e instanceof Error ? e.message : String(e);
+      // Nor is a host that let the whole time limit pass: asking again costs the same wait.
+      if (isTimeout(e)) throw e;
+      lastError = errorText(e);
       wait = DROP_BACKOFF;
     }
     // Math.min already keeps this in range; the `??` is only there because the
@@ -89,6 +92,11 @@ async function fetchWith<T>(
     if (i < attempts - 1) await sleep(wait[Math.min(i, wait.length - 1)] ?? 2000);
   }
   throw new Error(lastError);
+}
+
+/** A file from an official publisher, as bytes; a dropped connection or a 5xx gets one more try. */
+export function fetchBytes(url: string, accept: string): Promise<Buffer> {
+  return fetchWith(url, async (res) => Buffer.from(await res.arrayBuffer()), 2, { Accept: accept }, [2000], false);
 }
 
 /**
@@ -117,7 +125,9 @@ export interface Listing {
   code: string;
   board: Board;
   name: string;
+  /** Null when nobody traded it that day. */
   close: string | null;
+  /** The table's session. Null when the row's close could not be read: then it says nothing about any day. */
   quoteDate: string | null;
 }
 
@@ -144,7 +154,7 @@ async function getJson(url: string, attempts = 1, headers = JSON_HEADERS): Promi
     // The host, not the whole URL: 'terminated' on its own does not say who hung
     // up, and these failures are read in a one-line banner where a 90-character
     // openapi path pushes everything else off the end.
-    throw new Error(`${e instanceof Error ? e.message : String(e)} for ${new URL(url).host}`);
+    throw new Error(`${errorText(e)} for ${new URL(url).host}`, isTimeout(e) ? { cause: e } : undefined);
   }
 }
 
@@ -157,8 +167,30 @@ export function rocToIso(d: string): string | null {
 
 function cleanNumber(s: unknown): string | null {
   if (typeof s !== 'string' && typeof s !== 'number') return null;
-  const t = String(s).replace(/[,+\s]/g, '');
-  return /^-?\d+(\.\d+)?$/.test(t) && Number(t) !== 0 ? t : null;
+  // A price: no sign, commas only between digits.
+  const t = String(s).trim();
+  if (!/^\d[\d,]*(\.\d+)?$/.test(t) || /,(?!\d{3})/.test(t) || !/[1-9]/.test(t)) return null;
+  return t.replace(/,/g, '');
+}
+
+/**
+ * A board row's close and session. Nobody traded it: TWSE leaves the field empty, TPEx
+ * prints dashes. A field that is missing, zero or not a number is neither a price nor a quiet day.
+ */
+function boardClose(close: unknown, date: unknown): Pick<Listing, 'close' | 'quoteDate'> {
+  const price = cleanNumber(close);
+  const quiet = typeof close === 'string' && /^[\s-]*$/.test(close);
+  return { close: price, quoteDate: price || quiet ? rocToIso(String(date ?? '')) : null };
+}
+
+/**
+ * The rows that name a stock. A table without one dated price among them is a changed
+ * format, not a day without trades, and must not touch what the last good one stored.
+ */
+function readable(all: Listing[], host: string): Listing[] {
+  const rows = all.filter((r) => r.code && r.name);
+  if (!rows.some((r) => r.close && r.quoteDate)) throw new Error(t('名錄裡讀不到任何收盤價（{host}）', { host }));
+  return rows;
 }
 
 /**
@@ -173,13 +205,12 @@ export async function fetchTwseListings(): Promise<Listing[]> {
     'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL',
     3,
   )) as Array<Record<string, string>>;
-  return rows.map((r) => ({
+  return readable(rows.map((r) => ({
     code: (r.Code ?? '').trim(),
     board: 'TWSE' as const,
     name: (r.Name ?? '').trim(),
-    close: cleanNumber(r.ClosingPrice),
-    quoteDate: rocToIso(r.Date ?? ''),
-  }));
+    ...boardClose(r.ClosingPrice, r.Date),
+  })), 'openapi.twse.com.tw');
 }
 
 export async function fetchTpexListings(): Promise<Listing[]> {
@@ -187,13 +218,12 @@ export async function fetchTpexListings(): Promise<Listing[]> {
     'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes',
     3,
   )) as Array<Record<string, string>>;
-  return rows.map((r) => ({
+  return readable(rows.map((r) => ({
     code: (r.SecuritiesCompanyCode ?? '').trim(),
     board: 'TPEx' as const,
     name: (r.CompanyName ?? '').trim(),
-    close: cleanNumber(r.Close),
-    quoteDate: rocToIso(r.Date ?? ''),
-  }));
+    ...boardClose(r.Close, r.Date),
+  })), 'www.tpex.org.tw');
 }
 
 export async function fetchYahoo(symbol: string): Promise<Quote> {
@@ -202,7 +232,9 @@ export async function fetchYahoo(symbol: string): Promise<Quote> {
   requireSource('yahoo');
   try {
     body = (await getJson(`https://query1.finance.yahoo.com${path}`, 3)) as typeof body;
-  } catch {
+  } catch (e) {
+    // The mirror is for a refusal or a dropped connection; a silent host is silent on both names.
+    if (isTimeout(e)) throw e;
     body = (await getJson(`https://query2.finance.yahoo.com${path}`, 2)) as typeof body;
   }
   const meta = body.chart?.result?.[0]?.meta;
@@ -237,10 +269,11 @@ export async function fetchFt(symbol: string): Promise<Quote> {
   // per run; one slower retry is enough. HTTP errors are not retried.
   let res: Response;
   try {
-    res = await fetch(url, { headers: PAGE_HEADERS });
-  } catch {
+    res = await fetchInTime(url, { headers: PAGE_HEADERS });
+  } catch (e) {
+    if (isTimeout(e)) throw e;
     await new Promise((r) => setTimeout(r, 5000));
-    res = await fetch(url, { headers: PAGE_HEADERS });
+    res = await fetchInTime(url, { headers: PAGE_HEADERS });
   }
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${symbol}`);
   const html = await res.text();

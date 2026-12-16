@@ -14,13 +14,13 @@ this project. You are responsible for complying with each source's terms for you
 |---|---|---|---|
 | Taiwan Stock Exchange (TWSE) OpenAPI | `openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL`, `TWT48U_ALL` | Daily closes and names of listed securities; upcoming ex-dividend dates | [Open Government Data License, version 1.0](https://data.gov.tw/license) (compatible with CC BY 4.0); attribution required |
 | Taipei Exchange (TPEx) OpenAPI | `www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes`, `tpex_exright_prepost` | Daily closes and names of OTC securities; upcoming ex-dividend dates | Open Government Data License, version 1.0; attribution required |
-| FRED, Federal Reserve Bank of St. Louis | `fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10` | 10-year Treasury yield, to estimate a reference rate for range-accrual notes | [FRED terms of use](https://fred.stlouisfed.org/legal/); series DGS10 from the Board of Governors of the Federal Reserve System |
-| FRED, Federal Reserve Bank of St. Louis | `fred.stlouisfed.org/graph/fredgraph.csv?id=DEXTAUS` (and `DEXJPUS`, `DEXUSEU`, ... one request per series; list in `app/src/fred.ts`) | Default exchange rates: H.10 daily noon buying rates, crossed through USD | [FRED terms of use](https://fred.stlouisfed.org/legal/); H.10 series from the Board of Governors of the Federal Reserve System (public domain) |
+| Board of Governors of the Federal Reserve System (US) | `www.federalreserve.gov/releases/h10/data/FRB_h10_xml.zip` | Default exchange rates: H.10 daily noon buying rates, crossed through USD (series list in `app/src/h10.ts`) | [Public domain](https://www.federalreserve.gov/disclaimer.htm) unless otherwise indicated; the Board asks to be cited as the source |
+| US Department of the Treasury | `home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/<year>/all` | 10-year par yield, to estimate a reference rate for range-accrual notes | US government data; we found no separate terms for this file |
 
 Attribution: *Contains data from the Taiwan Stock Exchange and the Taipei Exchange, used
-under the Open Government Data License, version 1.0.* *10-Year Treasury Constant Maturity
-Rate (DGS10) and Foreign Exchange Rates (H.10): Board of Governors of the Federal Reserve
-System (US), retrieved from FRED, Federal Reserve Bank of St. Louis.*
+under the Open Government Data License, version 1.0.* *Foreign Exchange Rates (H.10): Board
+of Governors of the Federal Reserve System (US).* *Daily Treasury Par Yield Curve Rates: US
+Department of the Treasury.* Neither endorses this project.
 
 ### Unofficial sources: off by default, use at your own risk
 
