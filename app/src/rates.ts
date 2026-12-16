@@ -23,7 +23,7 @@
  */
 import type { DB } from './db.js';
 import * as D from './decimal.js';
-import { requireSource, errorText } from './sources.js';
+import { isInventedSeries, requireSource, errorText } from './sources.js';
 import { t } from './i18n/index.js';
 
 export const SOFR_CMS_10Y = 'USD_SOFR_CMS_10Y';
@@ -103,6 +103,8 @@ export interface RateRefreshResult {
   latest: RatePoint | null;
   /** Set when bluegamma could not be read and stored rates were used instead. */
   swapError?: string;
+  /** The series is the demo ledger's invented one: nothing was fetched or written. */
+  invented?: boolean;
 }
 
 /** Median, so one bad print cannot move the spread. */
@@ -120,6 +122,8 @@ function median(xs: D.Dec[]): D.Dec {
  * age out on their own and nothing has to be cleaned up.
  */
 export async function refreshReferenceRates(db: DB, from?: string): Promise<RateRefreshResult> {
+  if (isInventedSeries(db, SOFR_CMS_10Y)) return { observed: 0, estimated: 0, spread: null, latest: null, invented: true };
+
   const put = db.prepare(
     `INSERT INTO reference_rates (series, date, rate, source) VALUES (?, ?, ?, ?)
      ON CONFLICT(series, date) DO UPDATE SET rate = excluded.rate, source = excluded.source

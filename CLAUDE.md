@@ -40,14 +40,15 @@ instance and is never committed.
 
 - `npm run demo` (in `app/`) runs `init` and then `src/demo.ts`: ten years of an invented
   Taipei household from a seeded PRNG -- salary, card spending, a mortgage posted as three
-  legs, TW and US equities with dividends, a fund 定期定額, a USD bond with coupons, a USD
-  savings policy, a flat, USD/TWD and prices as random walks. Names are generic ("Bank A",
+  legs, TW and US equities with dividends, a fund 定期定額, a USD bond with coupons, two
+  FCNs (one far from its conversion price, one near) and a range accrual, a USD savings policy, a flat, USD/TWD and prices as random walks. Names are generic ("Bank A",
   "Card A") or invented. It writes through the app's own functions (addEntry, saveBill/postBill,
   postCoupon, postDividend, saveSecurity, saveCard) and configures the loan, flat, bond terms
   and policy marks through the functions the web forms use (saveLoan, saveProperty/saveValuation,
-  saveBondTerms, savePolicyMark) and records a few passing balance assertions (saveAssertion);
-  its health page is all green. It writes no seed files (it removes ones an older demo wrote).
-  It refuses a database that already has accounts or transactions, and seed files it did not write.
+  saveBondTerms, saveStructured, savePolicyMark) and records a few passing balance assertions (saveAssertion);
+  its health page is all green. It writes no seed files and never deletes one.
+  It refuses a database that already has accounts, transactions, securities, reference rates,
+  loans or properties, and any JSON file in `seed/`, checked read-only before `init` so a refusal changes nothing.
 - Use a dedicated `LEDGER_HOME`:
   `LEDGER_HOME=/tmp/fenhao-demo npm run demo && LEDGER_HOME=/tmp/fenhao-demo FENHAO_OFFLINE=1 npm start`.
   The end date defaults to today; `DEMO_TODAY=YYYY-MM-DD` pins it (same date, same data).
@@ -70,7 +71,10 @@ instance and is never committed.
   first request. A disabled source is reported as disabled (refresh `disabled`, dashboard,
   holding and bond tables), never as a failure and never as zero. Send the runtime's
   default headers plus `Accept`; do not imitate a browser. Demo securities carry
-  a market label but no quote symbol, so even an online refresh never prices them.
+  a market label but no quote symbol, and the notes' invented underlyings (`DEMO-…`) have
+  `auto_quote` off, so even an online refresh never prices them.
+  The range accrual's rate series is invented too (`source = 'demo'`): a refresh leaves such a
+  series alone (`isInventedSeries`), or market estimates would be calibrated on it.
 - `npm test` (`scripts/check.ts`) is the CI check, offline: typecheck, demo ledger in a temp
   `LEDGER_HOME`, `baseline` + `verify` (verify exits non-zero on any baseline mismatch), then
   starts the server and GETs every route in `ROUTES` plus one URL per account, class, bill and

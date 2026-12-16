@@ -36,8 +36,8 @@ to call `net_worth` and `spending_by_category`, which return:
 
 | Tool result | TWD |
 |---|---|
-| Net worth 2016-12-31 → 2021-12-31 → 2026-10-31 | 6,710,015 → 15,229,747 → 34,000,465 |
-| 2025-11-01 to 2026-10-31: income / spending / left | 2,579,019 / 787,728 / 1,791,291 |
+| Net worth 2016-12-31 → 2021-12-31 → 2026-10-31 | 6,710,015 → 15,229,747 → 34,054,888 |
+| 2025-11-01 to 2026-10-31: income / spending / left | 2,575,125 / 787,728 / 1,787,397 |
 | Largest spending categories | food 265,971 (34%), mortgage interest 185,687 (24%) |
 
 The agent's own reading: about 215,000 a month in and about 66,000 out, so income exceeded

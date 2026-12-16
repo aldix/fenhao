@@ -200,9 +200,18 @@ export function disabledNeeds(db: DB): DisabledNeed[] {
   }
   if (!enabled.has('bluegamma')) {
     const ra = db.prepare("SELECT COUNT(*) AS n FROM structured_products WHERE kind = 'range_accrual'").get() as { n: number };
-    if (ra.n) need('bluegamma').series.push('USD SOFR CMS 10Y');
+    if (ra.n && !isInventedSeries(db, 'USD_SOFR_CMS_10Y')) need('bluegamma').series.push('USD SOFR CMS 10Y');
   }
   return [...out.values()];
+}
+
+/**
+ * A reference series the demo ledger made up (`source = 'demo'`). No source may
+ * extend it: a market rate next to invented ones, or an estimate calibrated on
+ * them, would look like an observation and be neither.
+ */
+export function isInventedSeries(db: DB, series: string): boolean {
+  return db.prepare("SELECT 1 FROM reference_rates WHERE series = ? AND source = 'demo' LIMIT 1").get(series) !== undefined;
 }
 
 /** "3 檔持股、匯率 USD、HKD" -- what a disabled source is holding back. */

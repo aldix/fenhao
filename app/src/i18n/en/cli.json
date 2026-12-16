@@ -22,6 +22,7 @@
   "台股名錄 {listings} 檔 · 更新報價 {quoted} 檔 · 匯率 {fx} 組 · 略過已平倉 {skipped} 檔": "TW listings {listings} · prices updated {quoted} · FX pairs {fx} · closed positions skipped {skipped}",
   "債券市價 更新 {updated} 檔 · 無報價來源需手動 {manual} 檔": "Bond prices updated {updated} · no quote source, manual {manual}",
   "⚠ 有幣別掉了匯率（{before} → {after} 種），上面的差額不完整": "⚠ A currency lost its rate ({before} → {after}); the differences above are incomplete",
+  "參考利率是示範資料，不更新": "Reference rate is demo data, not updated",
   "參考利率 實際 {observed} 天 · 回推 {estimated} 天": "Reference rates: observed {observed} days · estimated {estimated} days",
   "⚠ {board} 的名錄還停在 {feed}，最近交易日是 {expected}": "⚠ The {board} listing is still at {feed}; the latest trading day is {expected}",
   "Yahoo 未啟用，沿用名錄收盤（證交所 OpenAPI 有時會延遲數小時，晚點再刷新）": "Yahoo is not enabled, so the listing close is kept (the TWSE OpenAPI is sometimes hours late; refresh again later)",

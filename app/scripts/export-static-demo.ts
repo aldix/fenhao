@@ -11,6 +11,8 @@ import { routePaths, entityUrls } from './crawl-paths.js';
 const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
 /** The first story snapshot: the missing TWD 99 purchase. Public links point here. */
 const ENTRY = 'statement-demo.html';
+/** The invented entry the 記一筆 pages show, dated the household's last day. */
+const LUNCH = { amount: '185', category: '飲食:餐廳', payee: 'Lucky Noodle House', date: '2026-11-06', comment: '午餐（示範）' };
 const args = process.argv.slice(2);
 const check = args.includes('--check');
 const prefix = args.includes('--base-path') ? args[args.indexOf('--base-path') + 1]! : '/fenhao-demo/';
@@ -34,6 +36,26 @@ function testDemoLinks(): void {
     }
   }
 }
+
+/**
+ * Controls become spans (static-demo-html.py), so the two entry forms get back the
+ * look the input and :checked rules gave them. Other pages' filters stay plain text.
+ */
+const FORM_CSS = `
+/* Static export only: entry forms as filled-in pictures of themselves. */
+.entry-grid .demo-field,.quick .f>.demo-field{display:block;min-height:1.5em;box-sizing:content-box;font-size:15px;padding:9px 11px;border:1px solid var(--rule);border-radius:9px;background:var(--surface);color:var(--ink)}
+.quick .f>.demo-field{font-size:17px;padding:11px 12px;border-radius:10px}
+.q-amount .demo-field{flex:1;font-size:34px;font-weight:600;padding:6px 0;color:var(--bad)}
+.seg-btn .demo-checkbox,.q-seg .demo-checkbox,.q-chip .demo-checkbox{display:none}
+.seg-btn span,.q-seg span,.q-chip span{cursor:default}
+.seg-btn .demo-checkbox[aria-label=已選]+span,.q-seg .demo-checkbox[aria-label=已選]+span,.q-chip .demo-checkbox[aria-label=已選]+span{background:var(--ink);color:var(--plane);border-color:var(--ink);font-weight:600}
+/* The example is an expense, so only the expense categories show, as in the app. */
+.quick .q-only-income{display:none}
+.quick-wrap .quick{align-items:stretch;flex-wrap:nowrap}
+.quick .demo-field:empty{display:none}
+.demo-nosave{margin:0 0 4px;font-size:15px}
+.demo-nosave~strong{display:block;margin-top:12px}
+`;
 
 async function main(): Promise<void> {
   testDemoLinks();
@@ -90,9 +112,9 @@ async function main(): Promise<void> {
     const base = `http://127.0.0.1:${port}`;
     console.log(`Static capture ready: ${JSON.stringify({ root, home, port, pid: server.pid })}`);
     // Menu pages the synthetic household has something to show on. Left out: pages it has
-    // no data for (/structured, /pension) and forms or setup (/new, /quick, /import,
-    // /export, /agents, /roles, /settings, /prices).
-    const selected = new Set(['/', '/accounts', '/transactions', '/portfolio', '/recurring', '/spending', '/report', '/cards',
+    // no data for (/pension) and forms or setup (/import, /export, /agents, /roles,
+    // /settings, /prices). /new and /quick are in, filled with LUNCH.
+    const selected = new Set(['/', '/new', '/quick', '/structured', '/accounts', '/transactions', '/portfolio', '/recurring', '/spending', '/report', '/cards',
       '/curve', '/allocation', '/bonds', '/income', '/loans', '/property', '/insurance', '/health', '/xray', '/tax']);
     const paths = [...routePaths().filter(p => selected.has(p)), ...(await entityUrls(join(home, 'ledger.sqlite'))).filter(p => p.startsWith('/account?id='))];
     if (paths.filter(p => selected.has(p)).length !== selected.size) throw new Error('A selected route is missing');
@@ -100,7 +122,8 @@ async function main(): Promise<void> {
     const pages: Array<{ url: string; source: string; file: string }> = [];
     // Pages a README or post may link to keep their name when captures are added.
     const STABLE: Record<string, string> = { '/': 'index.html', '/story/before': ENTRY, '/spending': 'spending.html',
-      '/recurring': 'recurring.html', '/curve': 'net-worth.html', '/portfolio': 'investments.html', '/health': 'health.html' };
+      '/recurring': 'recurring.html', '/curve': 'net-worth.html', '/portfolio': 'investments.html', '/health': 'health.html',
+      '/structured': 'structured.html', '/new': 'entry.html', '/quick': 'quick.html', '/entry/after': 'entry-saved.html' };
     async function capture(url: string, request = url): Promise<void> {
       const response = await localFetch(base + request, { redirect: 'error' });
       if (response.status !== 200) throw new Error(`Capture ${url}: ${response.status}`);
@@ -110,7 +133,23 @@ async function main(): Promise<void> {
       const source = join(raw, file); writeFileSync(source, html);
       pages.push({ url, source, file });
     }
-    for (const path of paths) await capture(path);
+    // The same lunch on both forms; after every other capture it is saved for real.
+    const ledgerFile = join(home, 'ledger.sqlite');
+    const cardA = (() => {
+      const db = new Database(ledgerFile, { readonly: true });
+      try {
+        return {
+          account: (db.prepare("SELECT id FROM accounts WHERE name = 'Card A 信用卡'").get() as { id: number }).id,
+          payee: (db.prepare('SELECT id FROM payees WHERE name = ?').get(LUNCH.payee) as { id: number }).id,
+        };
+      } finally { db.close(); }
+    })();
+    const lunch = { type: 'expense', ...LUNCH };
+    const filled: Record<string, string> = {
+      '/new': `/new?${new URLSearchParams({ ...lunch, account: String(cardA.account) })}`,
+      '/quick': `/quick?${new URLSearchParams({ t: 'expense', a: String(cardA.account), ...LUNCH })}`,
+    };
+    for (const path of paths) await capture(path, filled[path]);
     const upload = new FormData();
     upload.append('file', new Blob([readFileSync(join(home, story.file))]), story.file);
     upload.append('account', String(story.accountId));
@@ -129,6 +168,12 @@ async function main(): Promise<void> {
     if (undone.status !== 303 || !/undone=/.test(undoneAt)) throw new Error('Story undo failed');
     // The page the undo lands on, with its 「已撤銷第 1 批」, not a plain re-view.
     await capture('/story/undone', undoneAt);
+    // Last, so no other page shows it: save the lunch through the form's own route.
+    const entered = await localFetch(base + '/new', { method: 'POST', redirect: 'manual', body: new URLSearchParams({
+      type: 'expense', date: LUNCH.date, amount: LUNCH.amount, accountId: String(cardA.account), categoryName: LUNCH.category,
+      payeeId: String(cardA.payee), comment: LUNCH.comment }) });
+    if (entered.status !== 303 || entered.headers.get('location') !== `/new?saved=${cardA.account}`) throw new Error('Saving the example entry failed');
+    await capture('/entry/after', '/transactions');
     for (const readme of ['README.md', 'README.en.md']) {
       const { links, loose } = demoLinks(readFileSync(join(APP, '..', readme), 'utf8'), Object.values(STABLE));
       if (!links.length) throw new Error(`${readme} has no demo link`);
@@ -139,7 +184,7 @@ async function main(): Promise<void> {
     if (/@import|url\s*\(/i.test(css)) throw new Error('Review stylesheet resource references before export');
     for (const exportPrefix of check ? ['/', '/fenhao-demo/'] : [prefix]) {
       const output = join(root, exportPrefix.slice(1)); mkdirSync(join(output, 'assets'), { recursive: true });
-      writeFileSync(join(output, 'assets/app.css'), css + '\n/* Static export only: retain navigation layout without active links. */\na[aria-disabled]{opacity:.45;cursor:default}\n.demo-nav{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:6px}\n.demo-nav a{text-decoration:underline}\n.demo-nav span{color:var(--muted)}\n.note .sub{margin:8px 0 0}\n.demo-repo{margin:8px 0 0}\n.demo-repo a{text-decoration:underline;font-weight:600}\n');
+      writeFileSync(join(output, 'assets/app.css'), css.replaceAll('form.quick', '.quick-wrap .quick') + FORM_CSS + '\n/* Static export only: retain navigation layout without active links. */\na[aria-disabled]{opacity:.45;cursor:default}\n.demo-nav{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:6px}\n.demo-nav a{text-decoration:underline}\n.demo-nav span{color:var(--muted)}\n.note .sub{margin:8px 0 0}\n.demo-repo{margin:8px 0 0}\n.demo-repo a{text-decoration:underline;font-weight:600}\n');
       const manifest = join(raw, 'manifest.json'); writeFileSync(manifest, JSON.stringify({ output, prefix: exportPrefix, pages, exportedAt: new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC' }));
       const converted = spawnSync('python3', ['-I', '-E', 'scripts/static-demo-html.py', manifest], { cwd: APP, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8' } });
       if (converted.status !== 0) throw new Error(converted.stderr || converted.stdout);
@@ -188,7 +233,7 @@ async function main(): Promise<void> {
         const all = (ledger.prepare('SELECT COUNT(*) AS n FROM (SELECT DISTINCT from_bill, date FROM transactions WHERE from_bill IS NOT NULL)').get() as { n: number }).n;
         ledger.close();
         if (!posted.includes(`這裡列最近 ${rows - 1} 次，總共過帳過 ${all} 次`)) throw new Error(`週期 does not say it lists ${rows - 1} of ${all} postings`);
-        for (const url of ['/recurring', '/bonds', '/income']) {
+        for (const url of ['/recurring', '/bonds', '/income', '/structured']) {
           const page = pages.find(p => p.url === url)!;
           const html = await (await localFetch(`http://127.0.0.1:${a.port}${exportPrefix}${page.file}`)).text();
           const counts = (text: string) => (text.match(/這次(?:過帳|入帳)寫了 \d+ 筆/g) ?? []).join();
@@ -196,6 +241,28 @@ async function main(): Promise<void> {
           const left = /會一起刪|可以刪掉|可以整組刪掉|刪掉的是|刪掉後|兩個小鍵/.exec(html)?.[0];
           if (left) throw new Error(`${url} still explains a button it does not have: ${left}`);
         }
+        // Both forms show the lunch and nothing to press; only the list saved after them has it.
+        const textOf = async (url: string) => (await (await localFetch(`http://127.0.0.1:${a.port}${exportPrefix}${STABLE[url]}`)).text()).replace(/<[^>]+>/g, ' ');
+        for (const url of ['/new', '/quick']) {
+          const text = await textOf(url);
+          for (const value of [LUNCH.amount, LUNCH.payee, LUNCH.date, LUNCH.comment]) if (!text.includes(value)) throw new Error(`${url} is not filled in: ${value}`);
+          // The save request below is built separately, so the type, account and category are checked as chosen here.
+          const form = readFileSync(join(output, STABLE[url]!), 'utf8');
+          const chosen = (label: string) => new RegExp(`aria-label="已選">✓</span>(?:<span>)?\\s*${label}<`).test(form);
+          const field = (value: string) => form.includes(`<span class="demo-field">${value}</span>`);
+          if (!chosen('支出') || chosen('收入')) throw new Error(`${url} does not show an expense`);
+          if (!field('Card A 信用卡（TWD）')) throw new Error(`${url} does not show the card`);
+          if (url === '/new' ? !field(LUNCH.category) : !chosen(LUNCH.category.split(':')[1]!)) throw new Error(`${url} does not show the category`);
+          const left = /按 Enter|儲存修改|點一下就帶入|轉入帳戶|投資交易明細|整理選單/.exec(text)?.[0];
+          if (left) throw new Error(`${url} still offers ${left}`);
+        }
+        const firstRow = /<tbody>\s*<tr\b.*?<\/tr>/s.exec(readFileSync(join(output, STABLE['/entry/after']!), 'utf8'))?.[0] ?? '';
+        for (const value of [`-${LUNCH.amount}`, LUNCH.payee, LUNCH.comment]) if (!firstRow.includes(value)) throw new Error(`The saved entry is not the first row: ${value}`);
+        const others = pages.filter(p => !['/new', '/quick', '/entry/after'].includes(p.url) && readFileSync(join(output, p.file), 'utf8').includes(LUNCH.comment));
+        if (others.length) throw new Error(`The example entry leaked into ${others[0]!.url}`);
+        // The notes on the 結構型 page tell apart: one safe, one near its conversion price.
+        const notes = await textOf('/structured');
+        for (const value of ['DEMO-FCN-A', 'DEMO-FCN-B', 'DEMO-RA-1', '安全', '接近轉換價']) if (!notes.includes(value)) throw new Error(`/structured does not show ${value}`);
         // A reader landing on the stable entry walks the story through the banner
         // links alone, and the difference they see goes 99 → 0 → 99.
         let at = exportPrefix + ENTRY;

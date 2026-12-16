@@ -9,8 +9,8 @@
  *
  * It writes through the app's own functions wherever one exists -- saveAccount,
  * saveSecurity, addEntry, saveBill/postBill, postCoupon, postDividend, saveCard,
- * and for configuration saveLoan, saveProperty/saveValuation, saveBondTerms and
- * savePolicyMark (what the web forms call); it writes no seed files
+ * and for configuration saveLoan, saveProperty/saveValuation, saveBondTerms,
+ * saveStructured and savePolicyMark (what the web forms call); it writes no seed files
  * -- so the data obeys the same invariants as anything a user enters: the sign
  * convention, bill templates carrying `bill_id`, posted entries carrying
  * `from_bill`, the mortgage posted as three legs, and trades on every purchase.
@@ -21,8 +21,9 @@
  * so that "due", "upcoming" and "last 12 months" mean something when the demo
  * is opened; pin it with `DEMO_TODAY=YYYY-MM-DD` for reproducible output.
  */
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { saveAccount } from './accounts.js';
@@ -34,6 +35,8 @@ import { postDividend } from './dividends.js';
 import { saveCard } from './cards.js';
 import { getLoan, saveLoan } from './loans.js';
 import { saveBondTerms } from './bonds.js';
+import { saveStructured, type StructuredInput } from './structured.js';
+import { accrual, SOFR_CMS_10Y } from './rates.js';
 import { saveProperty, saveValuation } from './property.js';
 import { savePolicyMark } from './insurance.js';
 import { balanceOn, saveAssertion } from './assertions.js';
@@ -41,11 +44,8 @@ import { setMeta } from './db.js';
 import { baseCurrency, setBaseCurrency } from './base-currency.js';
 import { ledgerHome } from './seedfile.js';
 import { ledgerLocale } from './locale.js';
-import { withLocale } from './i18n/index.js';
+import { isLocale, withLocale } from './i18n/index.js';
 import { starterName } from './init.js';
-
-/** Marked the seed files older versions of this generator wrote, so a re-run may remove them. */
-const MARKER = 'fenhao demo generator';
 
 export interface DemoOptions {
   /** Last day of data (exclusive for scheduled posts). Default: today. */
@@ -54,9 +54,12 @@ export interface DemoOptions {
   years?: number;
   /**
    * Base currency to set before writing: TWD (default) or USD, the two the
-   * demo has a rate series for. The household is the same either way.
+   * demo has a rate series for. The household is the same either way. A blank
+   * one is refused, not read as omitted.
    */
   base?: string;
+  /** Only checked here: `init` sets the language of a new ledger. */
+  locale?: string;
 }
 
 export interface DemoSummary {
@@ -110,14 +113,65 @@ const floorWhole = (d: D.Dec): bigint => d / 10n ** BigInt(D.SCALE);
 /** Rounded to whole units. */
 const whole = (d: D.Dec): D.Dec => D.fromMinor(D.toMinor(d, 0), 0);
 
+/**
+ * The seed files next to this ledger. The demo writes none, and `init` would mix
+ * theirs into the household, so any of them stops it. It never removes one.
+ * In any case: macOS and Windows open `structured.JSON` as structured.json.
+ */
+function seedFilesHere(): string[] {
+  const dir = join(ledgerHome(), 'seed');
+  return existsSync(dir) ? readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.json')).sort().map((f) => join(dir, f)) : [];
+}
+
+const isDate = (d: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
+
+/**
+ * Every reason not to write the demo here, checked without writing anything.
+ * `db` is null when there is no ledger yet.
+ *
+ * Loans and properties can be there without an account, from seed files `init` read.
+ * So can securities and reference rates: saveStructured
+ * reuses a security by symbol, and the demo writes prices and switches quotes
+ * off, so it may only run where every security and rate is its own.
+ */
+function assertDemoTarget(db: DB | null, opts: DemoOptions): void {
+  if (opts.today !== undefined && !isDate(opts.today)) throw new Error(`DEMO_TODAY must be a date, YYYY-MM-DD, got ${opts.today}`);
+  if (opts.locale !== undefined && !isLocale(opts.locale)) throw new Error(`unknown locale "${opts.locale}": use zh-TW or en`);
+  const has = (table: string) => db!.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined;
+  if (db)
+    for (const [table, what] of [['transactions', 'transactions'], ['accounts', 'accounts'], ['securities', 'securities'], ['reference_rates', 'reference rates'], ['loans', 'loans'], ['properties', 'properties']] as const) {
+      const n = has(table) ? (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n : 0;
+      if (n > 0) throw new Error(`refusing to write demo data: this database already has ${n} ${what}`);
+    }
+  const base = opts.base?.trim().toUpperCase() ?? (db && has('meta') ? baseCurrency(db) : 'TWD');
+  if (base !== 'TWD' && base !== 'USD') throw new Error(`the demo has rates for TWD and USD only, not "${base}": use --base TWD or --base USD`);
+  const [seedFile] = seedFilesHere();
+  if (seedFile) throw new Error(`refusing to write demo data next to ${seedFile}: move your seed files away, or use another LEDGER_HOME`);
+}
+
+/**
+ * The same checks on the ledger file at `path`, for a caller that runs `init`
+ * first: init writes settings and seeds, so a refusal after it is too late.
+ * Read-only, so not even a migration runs on a ledger the demo will refuse.
+ */
+export function assertDemoTargetAt(path: string, opts: DemoOptions = {}): void {
+  if (!existsSync(path)) return assertDemoTarget(null, opts);
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  try {
+    assertDemoTarget(db, opts);
+  } finally {
+    db.close();
+  }
+}
+
 /** Written in the ledger's UI language: text the engine writes (posting memos) follows it too. */
 export function generateDemo(db: DB, opts: DemoOptions = {}): DemoSummary {
   return withLocale(ledgerLocale(db), () => writeDemo(db, opts));
 }
 
 function writeDemo(db: DB, opts: DemoOptions): DemoSummary {
+  assertDemoTarget(db, opts);
   const today = opts.today ?? new Date().toISOString().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) throw new Error(`DEMO_TODAY must be YYYY-MM-DD, got ${today}`);
   const years = opts.years ?? 10;
   const Y0 = Number(today.slice(0, 4)) - years;
   const START = `${Y0}-01-01`;
@@ -130,33 +184,10 @@ function writeDemo(db: DB, opts: DemoOptions): DemoSummary {
     return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd());
   };
 
-  // Never on top of a real ledger.
-  const existing = (db.prepare('SELECT COUNT(*) AS n FROM transactions').get() as { n: number }).n;
-  if (existing > 0) throw new Error(`refusing to write demo data: this database already has ${existing} transactions`);
-
   if (opts.base) setBaseCurrency(db, opts.base);
   const base = baseCurrency(db);
-  if (base !== 'TWD' && base !== 'USD') throw new Error(`the demo has rates for TWD and USD only, not ${base}: use --base TWD or --base USD`);
-  const accountsBefore = (db.prepare('SELECT COUNT(*) AS n FROM accounts').get() as { n: number }).n;
-  if (accountsBefore > 0) throw new Error(`refusing to write demo data: this database already has ${accountsBefore} accounts`);
 
-  // Configuration goes through the app's save functions, not seed files. Seed
-  // files an older demo run wrote are removed, with whatever `init` just seeded
-  // from them; anyone else's seed file stops the demo.
-  const seedDir = join(ledgerHome(), 'seed');
-  let stale = false;
-  for (const f of ['loans', 'property', 'bonds', 'insurance']) {
-    const p = join(seedDir, `${f}.json`);
-    if (!existsSync(p)) continue;
-    if (!readFileSync(p, 'utf8').includes(MARKER))
-      throw new Error(`refusing to write demo data next to ${p}: it was not written by the demo generator`);
-    unlinkSync(p);
-    stale = true;
-  }
-  if (stale)
-    db.exec(`DELETE FROM loan_rates; DELETE FROM property_loans; DELETE FROM property_valuations;
-             DELETE FROM properties; DELETE FROM loans; DELETE FROM seed_adopted;`);
-
+  // Configuration goes through the app's save functions, not seed files.
   const must = <T extends { ok: boolean; error?: string }>(what: string, r: T): T => {
     if (!r.ok) throw new Error(`demo: ${what}: ${r.error}`);
     return r;
@@ -307,6 +338,131 @@ function writeDemo(db: DB, opts: DemoOptions): DemoSummary {
       p += 0.01 * (98 - p) + 0.12 * normal();
       bondPx.set(d, Math.min(106, Math.max(88, p)).toFixed(2));
     }
+  }
+
+  // ---------------------------------------------------------------- structured notes
+  //
+  // Two FCNs, one with plenty of room above its conversion price and one close to
+  // it, sharing an underlying, and a range accrual. Dates count back from `today`,
+  // so the notes are live whenever the demo is built. Their own PRNG: drawing from
+  // the household's would move every figure after this point.
+  const rndNotes = mulberry32((opts.seed ?? 20_160_101) ^ 0x5eed);
+  const normalNotes = () => {
+    const u = Math.max(rndNotes(), 1e-12);
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rndNotes());
+  };
+  /** Day `day` of the month `back` months before today's (negative: after). */
+  const monthsBack = (back: number, day: number): string => {
+    const [ty, tm] = today.split('-').map(Number) as [number, number];
+    const k = ty * 12 + (tm - 1) - back;
+    return ymd(Math.floor(k / 12), (k % 12) + 1, day);
+  };
+  const weekdayFrom = (d: string): string => (isWeekday(d) ? d : weekdayFrom(addDays(d, 1)));
+  const lastDay = days[days.length - 1]!;
+  /** A noisy path through fixed points, so where each underlying stands today is chosen, not drawn. */
+  const path = (points: Array<[string, number]>, vol: number, cap = Infinity): Series => {
+    const out: Series = new Map([[points[0]![0], points[0]![1].toFixed(2)]]);
+    for (let i = 1; i < points.length; i++) {
+      const [d0, p0] = points[i - 1]!;
+      const [d1, p1] = points[i]!;
+      const span = days.filter((d) => d > d0 && d <= d1);
+      let w = 0;
+      const ws = span.map(() => (w += normalNotes()));
+      span.forEach((d, j) => {
+        const f = (j + 1) / span.length;
+        const x = Math.log(p0) + (Math.log(p1) - Math.log(p0)) * f + vol * Math.sqrt(1 / 252) * (ws[j]! - f * w);
+        out.set(d, Math.min(cap, Math.exp(x)).toFixed(2));
+      });
+    }
+    return out;
+  };
+  const tradeB = weekdayFrom(monthsBack(8, 8));
+  const tradeA = weekdayFrom(monthsBack(4, 8));
+  const underlying = {
+    summit: { name: 'Demo Summit Robotics', symbol: 'DEMO-SMT', prices: path([[tradeB, 120], [tradeA, 112], [lastDay, 116]], 0.22) },
+    // Below 100% of its initial price all along, so note B is never called early.
+    orchard: { name: 'Demo Orchard Devices', symbol: 'DEMO-ORC', prices: path([[tradeB, 80], [lastDay, 57.6]], 0.25, 79.6) },
+    // Below 105% of its initial price all along, for note A.
+    lakeside: { name: 'Demo Lakeside Optics', symbol: 'DEMO-LKS', prices: path([[tradeA, 64], [lastDay, 62.1]], 0.2, 66.9) },
+  };
+  interface Note {
+    accountId: number;
+    principal: string;
+    issue: string;
+    coupons: string[];
+    gross: (due: string) => string;
+  }
+  const notes: Note[] = [];
+  const noteName = (x: string) => L(`結構型_${x}`, `Note_${x}`);
+  const invented = L('虛構條款（demo）', 'Invented terms (demo)');
+  const addNote = (
+    name: string,
+    terms: Omit<StructuredInput, 'accountId' | 'name'>,
+    legs: Array<{ name: string; symbol: string; prices: Series }>,
+    fixing: string,
+    step: number,
+    gross: Note['gross'],
+  ): void => {
+    const accountId = account(noteName(name), 'USD', 'structured');
+    must(`structured ${name}`, saveStructured(db, {
+      ...terms,
+      accountId,
+      name,
+      issuer: 'Fictional Notes Issuer plc',
+      distributor: 'Bank A',
+      sourceDocument: invented,
+      underlyings: legs.map((u) => ({ name: u.name, symbol: u.symbol, initial: u.prices.get(fixing)!, date: fixing, source: invented })),
+    }));
+    const coupons: string[] = [];
+    for (let back = monthsIn(terms.firstCouponDate!); back >= 0; back -= step) coupons.push(monthsBack(back, Number(terms.firstCouponDate!.slice(8))));
+    notes.push({ accountId, principal: terms.notional!, issue: terms.issueDate!, coupons, gross });
+  };
+  /** Whole months from a date's month to today's. */
+  const monthsIn = (d: string) => Number(today.slice(0, 4)) * 12 + Number(today.slice(5, 7)) - Number(d.slice(0, 4)) * 12 - Number(d.slice(5, 7));
+  addNote('Demo FCN A', {
+    code: 'DEMO-FCN-A', kind: 'fcn', notional: '15000', unitSize: '1000', couponRate: '8.4', couponFrequency: '12',
+    couponCondition: L('固定配息，與標的漲跌無關', 'Fixed coupon, whatever the underlyings do'),
+    conversionLevel: '60', knockoutLevel: '105', knockoutObservation: L('每日觀察、記憶式', 'Daily, memory'),
+    tradeDate: tradeA, issueDate: monthsBack(4, 17), firstCouponDate: monthsBack(3, 17), observationStart: monthsBack(3, 17),
+    maturityDate: monthsBack(-8, 17), riskRating: '5',
+  }, [underlying.summit, underlying.lakeside], tradeA, 1, () => '105');
+  addNote('Demo FCN B', {
+    code: 'DEMO-FCN-B', kind: 'fcn', notional: '10000', unitSize: '1000', couponRate: '12', couponFrequency: '12',
+    couponCondition: L('固定配息，與標的漲跌無關', 'Fixed coupon, whatever the underlyings do'),
+    conversionLevel: '68', knockoutLevel: '100', knockoutObservation: L('每日觀察、記憶式', 'Daily, memory'),
+    tradeDate: tradeB, issueDate: monthsBack(8, 17), firstCouponDate: monthsBack(7, 17), observationStart: monthsBack(7, 17),
+    maturityDate: monthsBack(-4, 17), riskRating: '5',
+  }, [underlying.summit, underlying.orchard], tradeB, 1, () => '100');
+  // The range accrual: 6% a year for the days the (invented) rate closes at or below 4%.
+  const issueR = monthsBack(16, 10);
+  {
+    const put = db.prepare("INSERT INTO reference_rates (series, date, rate, source) VALUES (?, ?, ?, 'demo')");
+    let r = 3.86;
+    db.transaction(() => {
+      for (const d of days) {
+        if (d < addDays(issueR, -10)) continue;
+        r += 0.04 * (3.86 - r) + 0.035 * normalNotes();
+        put.run(SOFR_CMS_10Y, d, (r / 100).toFixed(6));
+      }
+    })();
+  }
+  const firstR = monthsBack(13, 10);
+  addNote('Demo Range Accrual', {
+    code: 'DEMO-RA-1', kind: 'range_accrual', notional: '10000', unitSize: '1000', couponRate: '6', couponFrequency: '4',
+    couponConditional: true, principalProtected: true, accrualStrike: '4',
+    couponCondition: L('6% × 參考利率在 4% 以下的天數比例', '6% x share of days the rate is at or below 4%'),
+    tradeDate: weekdayFrom(monthsBack(16, 3)), issueDate: issueR, firstCouponDate: firstR, maturityDate: monthsBack(-20, 10), riskRating: '2',
+    note: L('參考利率是虛構的隨機走勢，不是真實的市場利率', 'The reference rate is an invented random path, not a market rate'),
+  }, [], issueR, 3, (due) => {
+    const a = accrual(db, { strike: '0.04', firstCoupon: firstR, frequency: 4, today: addDays(due, -1) });
+    return D.toString(D.mul(D.parse('150'), a.minFraction), 2);
+  });
+
+  {
+    const ins = db.prepare("INSERT INTO security_prices (security_id, date, price, source) SELECT id, ?, ?, 'demo' FROM securities WHERE quote_symbol = ?");
+    db.transaction(() => {
+      for (const u of Object.values(underlying)) for (const [d, p] of u.prices) ins.run(d, p, u.symbol);
+    })();
   }
 
   // ---------------------------------------------------------------- write helpers
@@ -728,6 +884,21 @@ function writeDemo(db: DB, opts: DemoOptions): DemoSummary {
         on(landed, 7, () => must(`coupon ${due}`, postCoupon(db, { accountId: bond, couponDate: due, date: landed, gross: '675', fee: '0', toAccountId: bankUsd })));
       }
 
+      // Structured notes: bought out of savings through their own conversion, like the
+      // bond; coupons swept to the USD account two days after they are due.
+      const thisMonth = `${y}-${String(m).padStart(2, '0')}`;
+      for (const n of notes) {
+        if (n.issue.startsWith(thisMonth))
+          on(n.issue, 6, () => {
+            const usd = D.parse(n.principal);
+            entry({ date: n.issue, type: 'transfer', accountId: bankB, toAccountId: bankUsd, amount: D.toString(whole(D.mul(usd, fxAt(n.issue))), 0), transferAmount: n.principal, comment: L('換匯（申購結構型商品）', 'FX exchange (structured note)') });
+            entry({ date: n.issue, type: 'transfer', accountId: bankUsd, toAccountId: n.accountId, amount: n.principal, comment: L('申購結構型商品', 'Subscribe to structured note') });
+          });
+        for (const due of n.coupons)
+          if (due.startsWith(thisMonth))
+            on(addDays(due, 2), 7, () => must(`note coupon ${due}`, postCoupon(db, { accountId: n.accountId, couponDate: due, date: addDays(due, 2), gross: n.gross(due), fee: '0', toAccountId: bankUsd })));
+      }
+
       ev.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.order - b.order));
       db.transaction(() => {
         for (const e of ev) e.run();
@@ -777,6 +948,10 @@ function writeDemo(db: DB, opts: DemoOptions): DemoSummary {
         must(`assertion ${d}`, saveAssertion(db, { accountId: acct, date: d, balance: D.toString(balance(acct, d), 2), source: src }));
       }
   }
+
+  // Same reason as `security` above: a refresh must never look these symbols up.
+  // Every security here is the demo's own (checked before the first write).
+  db.prepare("UPDATE securities SET auto_quote = 0 WHERE quote_symbol LIKE 'DEMO-%'").run();
 
   setMeta(db, 'demo_generated_at', new Date().toISOString());
   setMeta(db, 'demo_today', today);

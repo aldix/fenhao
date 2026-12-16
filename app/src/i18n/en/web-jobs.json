@@ -25,6 +25,7 @@
     "other": "{n} failed"
   },
   "已更新：報價 {quoted} 檔 · 匯率 {fx} 組 · 債券 {bonds} 檔": "Refreshed: {quoted} prices · {fx} FX rates · {bonds} bonds",
+  " · 參考利率是示範資料，不更新": " · reference rate is demo data, not updated",
   " · 參考利率 {n} 天": {
     "one": " · reference rates {n} day",
     "other": " · reference rates {n} days"

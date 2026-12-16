@@ -125,7 +125,7 @@ export function jobBanner(): string {
     const failed = r.failed.length ? ` · <span class="warnish">${tn('{n} 檔失敗', r.failed.length)}</span>` : '';
     const line =
       t('已更新：報價 {quoted} 檔 · 匯率 {fx} 組 · 債券 {bonds} 檔', { quoted: r.quoted, fx: r.fx, bonds: r.bonds.updated }) +
-      (r.rates ? tn(' · 參考利率 {n} 天', r.rates.observed + r.rates.estimated) : '') +
+      (r.rates?.invented ? t(' · 參考利率是示範資料，不更新') : r.rates ? tn(' · 參考利率 {n} 天', r.rates.observed + r.rates.estimated) : '') +
       failed +
       (r.change ? `<br><span class="tiny">${t('淨資產變化：{line}', { line: esc(bucketLine(r.change)) })}</span>` : '');
     return (

@@ -31,6 +31,15 @@ OTHER_PAGE = '一個虛構的台北家庭十年的帳：存款、投資、房子
 # statement walkthrough. Labels are the pages' own titles.
 WEALTH_LINKS = [('/', '總覽'), ('/curve', '淨值曲線'), ('/allocation', '資產配置'), ('/spending', '收支分析')]
 STORY_LINKS = [('/story/before', '1. 漏記一筆'), ('/story/after', '2. 補記後對上'), ('/story/undone', '3. 撤銷')]
+# The entry walkthrough: both forms filled in, then the list after the exporter really
+# saved that entry. The notice comes before anything else in the banner of these pages.
+NO_SAVE = '展示站不能存檔，想實際記帳請用 npm run try'
+ENTRY_PAGES = {
+    '/new': '這一筆午餐已經填好。下一頁是在匯出這個展示時真的按下儲存後的交易列表。',
+    '/quick': '手機用的快速記帳，填的是同一筆午餐；填好金額、帳戶和分類就能存，收付款人和備註可以不填。',
+    '/entry/after': '剛才那筆午餐已經存進帳本，就在交易列表的第一列。',
+}
+ENTRY_LINKS = [('/new', '1. 填好一筆'), ('/quick', '手機快速記帳'), ('/entry/after', '2. 存檔後')]
 LABEL = '虛構示範帳本・唯讀'
 # The one way out of the closed snapshots: a visitor who likes what they see needs the
 # repository to install it. Exactly this address is allowed; validate() rejects any other.
@@ -89,7 +98,8 @@ def transform(source, mapping, prefix, current, exported_at, anchors=None):
             if kind in {'hidden', 'file', 'password', 'submit', 'reset', 'button'}:
                 return ''
             value = ('✓' if 'checked' in n.attrs else '—') if kind in {'checkbox', 'radio'} else n.attrs.get('value', '')
-            marker = ' class="demo-checkbox"' if kind in {'checkbox', 'radio'} else ''
+            marker = (' class="demo-checkbox" aria-label="' + ('已選' if 'checked' in n.attrs else '未選') + '"'
+                      if kind in {'checkbox', 'radio'} else ' class="demo-field"')
             return '<span' + marker + '>' + html.escape(value) + '</span>'
         if tag in {'select', 'textarea'}:
             def text(node):
@@ -102,7 +112,7 @@ def transform(source, mapping, prefix, current, exported_at, anchors=None):
                 value = text(selected)
             else:
                 value = text(n)
-            return '<span>' + html.escape(value) + '</span>'
+            return '<span class="demo-field">' + html.escape(value) + '</span>'
         if tag in DROP or 'data-static-omit' in n.attrs:
             return ''
         if tag == 'link':
@@ -140,7 +150,9 @@ def transform(source, mapping, prefix, current, exported_at, anchors=None):
         if tag == 'main':
             def row(title, pairs):
                 return '<div class="demo-nav"><span>' + title + '</span>' + ' · '.join('<a href="' + prefix + mapping[p] + '">' + label + '</a>' for p, label in pairs) + '</div>'
-            body = ('<aside class="note" aria-label="虛構示範"><strong>' + LABEL + '</strong><p>' + html.escape(SNAPSHOTS.get(current, OTHER_PAGE)) + '</p>'
+            entry = current in ENTRY_PAGES
+            body = ('<aside class="note" aria-label="虛構示範">' + ('<p class="demo-nosave"><strong>' + NO_SAVE + '</strong></p><p>' + ENTRY_PAGES[current] + '</p>'
+                    + row('記一筆示範：', ENTRY_LINKS) if entry else '') + '<strong>' + LABEL + '</strong><p>' + html.escape(SNAPSHOTS.get(current, OTHER_PAGE)) + '</p>'
                     + row('家庭資產與收支：', WEALTH_LINKS) + row('信用卡對帳示範：', STORY_LINKS)
                     + '<p class="demo-repo">' + REPO_LINE + '<a href="' + REPO_URL + '">' + REPO_LINK + '</a></p>'
                     + '<p class="sub">匯出時間：' + html.escape(exported_at) + '；帳本資料日期：2026-11-06。這些是存下來的頁面，表單和沒有存下來的連結都不能用。</p></aside>' + body)
@@ -269,6 +281,12 @@ if __name__ == '__main__':
             require('<a href="' + prefix + mapping[url] + '">' + html.escape(label, quote=False) + '</a>' in text, f'{name}: banner lacks {label}')
         if name not in {mapping[u] for u in SNAPSHOTS}:
             require(html.escape(OTHER_PAGE, quote=False) in text, f'{name}: missing household introduction')
+    for url, text in ENTRY_PAGES.items():
+        page = (output / mapping[url]).read_text()
+        require(re.search(r'<main[^>]*><aside class="note" aria-label="虛構示範"><p class="demo-nosave"><strong>' + re.escape(NO_SAVE), page), f'{url}: does not open with the no-save notice')
+        require(text in page, f'{url}: missing its caption')
+        for target, label in ENTRY_LINKS:
+            require('<a href="' + prefix + mapping[target] + '">' + label + '</a>' in page, f'{url}: banner lacks {label}')
     for url, title in [('/', '總覽'), ('/curve', '淨值曲線'), ('/allocation', '資產配置'), ('/spending', '收支分析')]:
         require('<title>' + title + ' · 分毫</title>' in (output / mapping[url]).read_text(), f'{url} is not the {title} page')
     require('已撤銷第' in undone, 'Undo snapshot does not show the undo it captured')

@@ -1997,6 +1997,8 @@ export function newEntryPage(db: DB, q: URLSearchParams): string {
   const preAccount = Number(q.get('account') ?? 0) || null;
   const preTrade = TRADE_KINDS[q.get('trade') ?? ''] ? q.get('trade') : null;
   const today = new Date().toISOString().slice(0, 10);
+  // A new entry can arrive filled in by the link, like /quick: ?amount=&category=&payee=&date=&comment=.
+  const preDate = q.get('date') ?? '';
 
   // Editing loads the row itself; duplicating loads it as a template but keeps
   // today's date and no id, so saving creates a new entry.
@@ -2063,7 +2065,7 @@ export function newEntryPage(db: DB, q: URLSearchParams): string {
     price?: string | null;
     commission?: string | null;
   }) | undefined;
-  const amountVal = v ? D.format(D.fromMinor(Math.abs(v.amount)), 2).replace(/,/g, '') : '';
+  const amountVal = v ? D.format(D.fromMinor(Math.abs(v.amount)), 2).replace(/,/g, '') : q.get('amount') ?? '';
   // Without this the field came up blank on every edit, and blank means "same
   // amount" -- so opening a 1,000 HKD -> 850 CNY transfer and pressing save,
   // changing nothing, rewrote it as 1,000 CNY and moved the balance by 150.
@@ -2300,23 +2302,23 @@ ${
   </div>
 
   <div class="entry-grid">
-    <label>${t('日期')}<input type="date" name="date" value="${esc(editing ? editing.date : today)}" required></label>
+    <label>${t('日期')}<input type="date" name="date" value="${esc(editing ? editing.date : /^\d{4}-\d{2}-\d{2}$/.test(preDate) ? preDate : today)}" required></label>
     <label>${t('金額')}<input type="text" name="amount" inputmode="decimal" placeholder="0" value="${esc(amountVal)}" required autofocus></label>
     <label>${tc('field', '帳戶')}<select name="accountId" id="acc" required><option value="">${t('請選擇')}</option>${accOptions(v?.account_id ?? preAccount)}</select></label>
-    <label class="only-transfer">${t('轉入帳戶')}<select name="toAccountId"><option value="">${t('請選擇')}</option>${accOptions(v?.to_account_id)}</select></label>
-    <label class="only-transfer">${t('轉入金額')}<span class="dim tiny" id="fx-hint" style="font-weight:400"></span>
+    <label class="only-transfer"${type === 'transfer' ? '' : ' data-static-omit'}>${t('轉入帳戶')}<select name="toAccountId"><option value="">${t('請選擇')}</option>${accOptions(v?.to_account_id)}</select></label>
+    <label class="only-transfer"${type === 'transfer' ? '' : ' data-static-omit'}>${t('轉入金額')}<span class="dim tiny" id="fx-hint" style="font-weight:400"></span>
       <input type="text" name="transferAmount" id="tfamt" inputmode="decimal" placeholder="${t('留空 = 同金額')}"
              value="${esc(transferVal)}"></label>
     <label class="not-transfer span2">${t('分類')}
       <input type="text" name="categoryName" list="cats" id="cat" autocomplete="off"
-             placeholder="${t('打幾個字就會篩選，例如「外出」')}" value="${esc(v?.category ?? '')}"></label>
+             placeholder="${t('打幾個字就會篩選，例如「外出」')}" value="${esc(v ? v.category ?? '' : q.get('category') ?? '')}"></label>
     <label class="not-transfer">${t('收付款人')}<select name="payeeId"><option value="">${t('（無）')}</option>
-      ${payees.map((p) => `<option value="${p.id}"${p.id === v?.payee_id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
-    <label class="span2">${t('備註')}<input type="text" name="comment" placeholder="${t('選填')}" value="${esc(v?.comment ?? '')}"></label>
+      ${payees.map((p) => `<option value="${p.id}"${(v ? p.id === v.payee_id : p.name === q.get('payee')) ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+    <label class="span2">${t('備註')}<input type="text" name="comment" placeholder="${t('選填')}" value="${esc(v ? v.comment ?? '' : q.get('comment') ?? '')}"></label>
   </div>
   <datalist id="cats">${cats.map((c) => `<option value="${esc(c.full_name)}"></option>`).join('')}</datalist>
 
-  <div id="tradebox" class="tradebox" hidden>
+  <div id="tradebox" class="tradebox" hidden data-static-omit>
     <div class="tb-head">${t('投資交易明細')} <span class="dim tiny">${t('選到投資帳戶才會出現')}</span></div>
     <div class="entry-grid">
       <label>${t('交易類型')}<select name="tradeType" id="tr-type">
@@ -2362,12 +2364,12 @@ ${
 
   ${
     quick.length
-      ? `<div class="quick"><span class="dim tiny">${t('常用')}</span>
+      ? `<div class="quick" data-static-omit><span class="dim tiny">${t('常用')}</span>
          ${quick.map((c) => `<button type="button" class="chip" data-cat="${esc(c.name)}">${esc(c.name)}</button>`).join('')}</div>`
       : ''
   }
 
-  <div style="margin-top:16px;display:flex;gap:10px;align-items:center">
+  <div style="margin-top:16px;display:flex;gap:10px;align-items:center" data-static-omit>
     <button type="submit" class="primary">${editing ? t('儲存修改') : t('儲存')}</button>
     ${editing ? `<a href="/new"><button type="button">${t('取消')}</button></a>` : `<button type="reset">${t('清除')}</button>`}
     <span class="dim tiny">${t('按 Enter 直接存檔')}</span>
@@ -2375,7 +2377,7 @@ ${
 </form>
 </section>
 
-${fromId || editId ? '' : templatePanel(repeatTemplates(db, { limit: 12 }), t('依過去兩年的重複次數排序'))}
+${fromId || editId ? '' : `<div data-static-omit>${templatePanel(repeatTemplates(db, { limit: 12 }), t('依過去兩年的重複次數排序'))}</div>`}
 
 ${
   recent.length
@@ -2420,7 +2422,7 @@ ${(() => {
   const fresh = (
     ['5', '3', '10'] as const
   ).map((y) => ({ y, ...cut(Number(y)) }));
-  return card(
+  return `<div data-static-omit>${card(
     t('分類'),
     `<form method="post" action="/category/create" class="entry">
        <div class="entry-grid">
@@ -2504,7 +2506,7 @@ ${(() => {
     undefined,
     'newcat',
     true,
-  );
+  )}</div>`;
 })()}
 
 

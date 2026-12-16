@@ -77,7 +77,8 @@ export interface RefreshResult {
     unconvertedBefore: number;
     unconvertedAfter: number;
   };
-  rates: { observed: number; estimated: number } | null;
+  /** `invented`: the demo ledger's made-up series, left alone on purpose. */
+  rates: { observed: number; estimated: number; invented?: boolean } | null;
   dividends: { yahoo: number; announced: number } | null;
 }
 
@@ -404,10 +405,12 @@ export async function refresh(opts: { verbose?: boolean; all?: boolean } = {}): 
   if (rangeAccrual) {
     try {
       const r = await refreshReferenceRates(db);
-      rates = { observed: r.observed, estimated: r.estimated };
+      rates = { observed: r.observed, estimated: r.estimated, invented: r.invented };
       // A run that fell back to stored rates still updated the estimate, but it did
       // not read the source -- report that rather than let it pass as a clean run.
-      if (r.swapError && !sourceEnabled('bluegamma')) {
+      if (r.invented) {
+        // Nothing was requested, so there is no run to log.
+      } else if (r.swapError && !sourceEnabled('bluegamma')) {
         skip('bluegamma', t('參考利率 USD SOFR CMS 10Y（以已存的觀測值與 FRED 推估）'));
       } else if (r.swapError) {
         failed.push({ name: t('參考利率 USD SOFR CMS 10Y（改用已存的觀測值推估）'), source: 'bluegamma', symbol: null, error: r.swapError });

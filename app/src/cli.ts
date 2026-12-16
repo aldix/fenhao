@@ -23,7 +23,7 @@ import { computeNetWorth } from './networth.js';
 import { refresh } from './refresh.js';
 import { seed } from './seed.js';
 import { init } from './init.js';
-import { generateDemo } from './demo.js';
+import { assertDemoTargetAt, generateDemo } from './demo.js';
 import { blockNetworkIfOffline } from './offline.js';
 import { exportBeancount, exportJson, exportTransactionsCsv, importJson, type LedgerDump } from './export.js';
 import { writeFileSync } from 'node:fs';
@@ -110,11 +110,17 @@ async function main(): Promise<void> {
 
     case 'demo': {
       // A fresh ledger first, exactly as `npm run init` makes it, then the demo on top.
-      const base = flagValue(rest, '--base');
-      const r = init(undefined, { base, locale: flagValue(rest, '--locale') });
+      // Checked before init, which writes settings: a refusal must leave the ledger as it was.
+      // A flag given without a value is refused there, not ignored.
+      const given = (flag: string) => (rest.includes(flag) ? (flagValue(rest, flag) ?? '') : undefined);
+      const base = given('--base');
+      const locale = given('--locale');
+      const today = process.env.DEMO_TODAY || undefined;
+      assertDemoTargetAt(APP_DB, { base, locale, today });
+      const r = init(undefined, { base, locale });
       const db = open(r.path);
       try {
-        const s = generateDemo(db, { today: process.env.DEMO_TODAY || undefined });
+        const s = generateDemo(db, { today });
         const nw = netWorthFrom(db);
         // The summary speaks the language the new ledger was just given.
         withLocale(ledgerLocaleAt(r.path), () => {
@@ -244,7 +250,8 @@ async function main(): Promise<void> {
           console.log(`  ${pad(b.label, 14)} ${D.format(D.parse(b.amount), 0).padStart(12)}`);
         for (const n of r.change.notes) console.log(`  ⚠ ${n}`);
       }
-      if (r.rates) console.log(t('參考利率 實際 {observed} 天 · 回推 {estimated} 天', { observed: r.rates.observed, estimated: r.rates.estimated }));
+      if (r.rates?.invented) console.log(t('參考利率是示範資料，不更新'));
+      else if (r.rates) console.log(t('參考利率 實際 {observed} 天 · 回推 {estimated} 天', { observed: r.rates.observed, estimated: r.rates.estimated }));
       for (const l of r.lagging)
         console.log(
           '\n' + t('⚠ {board} 的名錄還停在 {feed}，最近交易日是 {expected}', { board: l.board, feed: l.feedDate, expected: l.expected }) +

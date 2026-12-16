@@ -422,6 +422,187 @@ async function fredFx(home: string): Promise<void> {
 }
 
 /**
+ * The demo's invented data stays apart from everything else: it refuses a ledger
+ * holding anyone's securities or rates before writing a row, and a refresh neither
+ * extends its made-up reference rate nor calibrates an estimate on it.
+ */
+async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void> {
+  console.log('\n▸ demo data stays apart');
+  const { open } = await import('../src/db.js');
+  const { initDatabase } = await import('../src/init.js');
+  const { generateDemo } = await import('../src/demo.js');
+  const { refreshReferenceRates, SOFR_CMS_10Y } = await import('../src/rates.js');
+  const { disabledNeeds, ENV_VAR } = await import('../src/sources.js');
+  const { saveAccount } = await import('../src/accounts.js');
+  type Db = ReturnType<typeof open>;
+  const tables = (db: Db) =>
+    JSON.stringify(
+      (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map((t) => [
+        t.name,
+        db.prepare(`SELECT * FROM "${t.name}"`).all(),
+      ]),
+    );
+  const rates = (db: Db) => db.prepare('SELECT series, date, rate, source FROM reference_rates ORDER BY series, date').all() as Array<{ date: string; rate: string; source: string }>;
+  const addSecurity = (db: Db, symbol: string) => {
+    const id = db
+      .prepare("INSERT INTO securities (name, asset_class, currency, quote_symbol, quote_source, auto_quote) VALUES (?, 'equity', 'USD', ?, 'yahoo', 1)")
+      .run(`Existing ${symbol}`, symbol).lastInsertRowid;
+    db.prepare("INSERT INTO security_prices (security_id, date, price, source) VALUES (?, '2026-11-05', '10', 'manual')").run(id);
+  };
+  const occupied: Array<[string, (db: Db) => void]> = [
+    ['a security with a demo symbol', (db) => addSecurity(db, 'DEMO-SMT')],
+    ['an unrelated DEMO- security', (db) => addSecurity(db, 'DEMO-OTHER')],
+    ['a stored reference rate', (db) => void db.prepare("INSERT INTO reference_rates (series, date, rate, source) VALUES (?, '2026-11-05', '0.04', 'bluegamma')").run(SOFR_CMS_10Y)],
+    ['a property', (db) => void db.prepare("INSERT INTO properties (name, currency, acquired_date, purchase_price) VALUES ('Existing flat', 'TWD', '2020-01-01', 100)").run()],
+    ['a loan', (db) => void db.prepare("INSERT INTO loans (name, currency, principal, term_months, annual_rate, first_payment_date, monthly_payment) VALUES ('Existing loan', 'TWD', 120000, 12, '0.02', '2026-01-05', 10109)").run()],
+    ['a cash account', (db) => void saveAccount(db, { name: 'Existing cash', currency: 'TWD', assetClass: 'cash' })],
+  ];
+  for (const [what, seed] of occupied) {
+    const db = open(':memory:');
+    try {
+      initDatabase(db);
+      seed(db);
+      const before = tables(db);
+      let error = '';
+      try {
+        generateDemo(db, { today: '2026-11-06', base: 'USD' });
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e);
+      }
+      if (!error.startsWith('refusing to write demo data')) fail(`demo over ${what}: ${error || 'not refused'}`);
+      if (tables(db) !== before) fail(`demo over ${what} changed the ledger`);
+    } finally {
+      db.close();
+    }
+  }
+
+  // The same through the command, which runs init (settings, seeds) before the demo.
+  const cli = (dir: string, flags: string[], today = '2026-11-06') => {
+    const cliEnv: NodeJS.ProcessEnv = { ...env, LEDGER_HOME: dir, DEMO_TODAY: today };
+    delete cliEnv.LEDGER_DB;
+    const r = spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'demo', ...flags], { cwd: APP, env: cliEnv, encoding: 'utf8' });
+    return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+  };
+  const read = <T>(path: string, f: (db: Db) => T): T => {
+    const db = open(path);
+    try {
+      return f(db);
+    } finally {
+      db.close();
+    }
+  };
+  for (const [i, [what, seed]] of occupied.entries()) {
+    const dir = join(home, `demo-occupied-${i}`);
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, 'ledger.sqlite');
+    const before = read(path, (db) => {
+      initDatabase(db);
+      seed(db);
+      return tables(db);
+    });
+    for (const flags of [[], ['--base', 'USD', '--locale', 'en']]) {
+      const r = cli(dir, flags);
+      const label = `npm run demo ${flags.join(' ')} over ${what}`;
+      if (r.status !== 1 || !r.out.includes('refusing to write demo data')) fail(`${label}: exit ${r.status}\n${r.out}`);
+      if (read(path, tables) !== before) fail(`${label} changed the ledger`);
+    }
+  }
+  // Somebody's seed file, whatever it says about the demo, and flags that make no
+  // sense: refused with every file as it was, on an empty ledger and with none yet.
+  const mark = 'Written by the fenhao demo generator.'; // how demos of early November 2026 signed theirs
+  const line = { code: 'X', name: 'Test', symbol: 'XYZ', initial: '10', date: '2026-01-01' };
+  const refusals: Array<{ what: string; says: string; file?: string; seed?: unknown; flags?: string[]; today?: string }> = [
+    { what: 'a structured.json', says: 'next to', file: 'structured.json', seed: { products: [], underlyings: [line] } },
+    { what: 'a marked loans.json', says: 'next to', file: 'loans.json', seed: [{ _comment: mark, name: 'Demo mortgage' }, { name: 'Mine' }] },
+    { what: 'a marked insurance.json with a mark added', says: 'next to', file: 'insurance.json', seed: { _comment: mark, marks: [{ account: 'Mine', date: '2026-01-01', value: '12345', source: 'Annual statement' }], adjustmentIds: [] } },
+    { what: 'a marked insurance.json with adjustments', says: 'next to', file: 'insurance.json', seed: { _comment: mark, marks: [], adjustmentIds: [1] } },
+    { what: 'a pension.json', says: 'next to', file: 'pension.json', seed: [] },
+    { what: 'a structured.JSON', says: 'next to', file: 'structured.JSON', seed: { products: [], underlyings: [line] } },
+    { what: 'a marked insurance.JsOn', says: 'next to', file: 'insurance.JsOn', seed: { _comment: mark, marks: [], adjustmentIds: [1] } },
+    { what: 'a blank --base', says: 'TWD and USD only', flags: ['--base', '   ', '--locale', 'en'] },
+    { what: '--base without a value', says: 'TWD and USD only', flags: ['--base', '--locale', 'en'] },
+    { what: 'an unknown --locale', says: 'unknown locale', flags: ['--base', 'USD', '--locale', 'fr'] },
+    { what: 'a date that does not exist', says: 'DEMO_TODAY', today: '2026-02-30' },
+  ];
+  for (const [i, c] of refusals.entries())
+    for (const fresh of [true, false]) {
+      const dir = join(home, `demo-refused-${i}-${fresh ? 'fresh' : 'empty'}`);
+      const path = join(dir, 'ledger.sqlite');
+      mkdirSync(join(dir, 'seed'), { recursive: true });
+      const before = fresh ? '' : read(path, (db) => (initDatabase(db), tables(db)));
+      const file = c.file ? join(dir, 'seed', c.file) : null;
+      const bytes = JSON.stringify(c.seed);
+      if (file) writeFileSync(file, bytes);
+      for (const flags of c.flags ? [c.flags] : [[], ['--base', 'USD', '--locale', 'en']]) {
+        const r = cli(dir, flags, c.today);
+        const label = `demo with ${c.what} (${fresh ? 'no ledger' : 'empty ledger'}, flags "${flags.join(' ')}")`;
+        if (r.status !== 1 || !r.out.includes(c.says)) fail(`${label}: exit ${r.status}\n${r.out}`);
+        if (file && (!existsSync(file) || readFileSync(file, 'utf8') !== bytes)) fail(`${label} changed the seed file`);
+        if (fresh ? existsSync(path) : read(path, tables) !== before) fail(`${label} ${fresh ? 'made' : 'changed'} the ledger`);
+      }
+    }
+  {
+    // An initialised, empty ledger is still welcome, beside an empty seed folder
+    // too, and the flags take effect.
+    const dir = join(home, 'demo-empty');
+    mkdirSync(join(dir, 'seed'), { recursive: true });
+    const path = join(dir, 'ledger.sqlite');
+    read(path, (db) => initDatabase(db));
+    const r = cli(dir, ['--base', 'USD']);
+    const base = read(path, (db) => db.prepare("SELECT value FROM meta WHERE key = 'base_currency'").get() as { value: string } | undefined);
+    if (r.status !== 0 || base?.value !== 'USD') fail(`demo on an empty ledger: exit ${r.status}, base ${base?.value}\n${r.out}`);
+  }
+
+  // FRED and bluegamma fixtures; a request the case does not expect shows in `requested`.
+  const requested: string[] = [];
+  const realFetch = globalThis.fetch;
+  const savedSources = process.env[ENV_VAR];
+  globalThis.fetch = (async (input: unknown) => {
+    const { hostname } = new URL(String(input));
+    requested.push(hostname);
+    if (hostname === 'fred.stlouisfed.org') return new Response('observation_date,DGS10\n2026-11-05,3.99\n2026-11-06,4.00\n2026-11-09,4.01\n');
+    if (hostname === 'www.bluegamma.io') return new Response('<td>6 Nov 2026</td><td>3.80%</td>');
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+  const demo = open(':memory:');
+  try {
+    initDatabase(demo);
+    generateDemo(demo, { today: '2026-11-06' });
+    const off = demo.prepare("SELECT COUNT(*) AS n FROM securities WHERE quote_symbol IN ('DEMO-SMT', 'DEMO-LKS', 'DEMO-ORC') AND auto_quote = 0").get() as { n: number };
+    if (off.n !== 3) fail(`demo underlyings with quotes off: ${off.n}, want 3`);
+    const invented = JSON.stringify(rates(demo));
+    for (const sources of ['', 'bluegamma']) {
+      process.env[ENV_VAR] = sources;
+      const r = await refreshReferenceRates(demo);
+      if (!r.invented || r.observed || r.estimated) fail(`demo rate refresh with sources "${sources}": ${r.observed} observed, ${r.estimated} estimated`);
+      if (requested.length) fail(`demo rate refresh asked ${requested}`);
+      if (JSON.stringify(rates(demo)) !== invented) fail(`demo rate refresh with sources "${sources}" changed the invented series`);
+      if (disabledNeeds(demo).some((n) => n.source === 'bluegamma')) fail('the demo asks for bluegamma');
+
+      // An ordinary ledger: its stored observation (3.90%) or the fetched one (3.80%) sets the spread.
+      const own = open(':memory:');
+      try {
+        own.prepare("INSERT INTO reference_rates (series, date, rate, source) VALUES (?, '2026-11-06', '0.039', 'bluegamma')").run(SOFR_CMS_10Y);
+        const o = await refreshReferenceRates(own);
+        const monday = rates(own).find((x) => x.date === '2026-11-09');
+        const want = sources ? '0.038100' : '0.039100';
+        if (o.invented || o.observed !== (sources ? 1 : 0) || monday?.rate !== want || !monday.source.startsWith('estimated:DGS10'))
+          fail(`ordinary rate refresh with sources "${sources}": ${JSON.stringify(monday)}, ${o.observed} observed`);
+      } finally {
+        own.close();
+      }
+      requested.length = 0;
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    if (savedSources === undefined) delete process.env[ENV_VAR];
+    else process.env[ENV_VAR] = savedSources;
+    demo.close();
+  }
+  ok('demo, called directly or as a command, refuses an occupied ledger and leaves it untouched; refresh leaves its invented rate alone, ordinary ledgers still refresh');
+}
+
+/**
  * Generic CSV import (csv-import.ts), in process against a copy of the demo
  * ledger: decoding (UTF-8 BOM, Big5 including a 0x5C trail byte), quoting,
  * dates (ROC calendar too), amounts, layout guesses, then plan -> commit ->
@@ -3610,7 +3791,7 @@ async function rolesAndHealth(home: string, env: NodeJS.ProcessEnv, base: string
     try {
       db.exec("DELETE FROM category_roles WHERE role IN ('dividend', 'bond_coupon', 'structured_coupon', 'insurance_payout', 'salary', 'mortgage_principal')");
       const un = R.unmappedRoles(db).map((r) => r.key).sort();
-      if (JSON.stringify(un) !== JSON.stringify(['bond_coupon', 'dividend', 'insurance_payout', 'mortgage_principal', 'salary']))
+      if (JSON.stringify(un) !== JSON.stringify(['bond_coupon', 'dividend', 'insurance_payout', 'mortgage_principal', 'salary', 'structured_coupon']))
         fail(`unmapped roles: ${un}`);
       const sec = db.prepare("SELECT id FROM securities WHERE name = 'Demo Island 50 ETF'").get() as { id: number };
       const bank = db.prepare("SELECT id FROM accounts WHERE name = 'Bank A 活存'").get() as { id: number };
@@ -4202,6 +4383,7 @@ async function main(): Promise<void> {
     (await import('./check-fixed-ledger.js')).checkFixedLedger(home);
     (await import('./check-distributions.js')).checkDistributions(home);
     await fredFx(home);
+    await demoIsolation(home, env);
     await csvImport(home);
     await bookImport(home, base);
     await statementImport(home, env, base);
@@ -5411,6 +5593,8 @@ async function demoDates(): Promise<void> {
   const { initDatabase } = await import('../src/init.js');
   const { generateDemo } = await import('../src/demo.js');
   const { netWorthFrom } = await import('../src/networth.js');
+  const { allStructured, underlyings } = await import('../src/structured.js');
+  const { balanceOn } = await import('../src/assertions.js');
   const D = await import('../src/decimal.js');
 
   // 5000 / 3 = 1666.66666...: half-up gives 1666.6667, which costs 5000.0001.
@@ -5426,6 +5610,14 @@ async function demoDates(): Promise<void> {
       generateDemo(db, { today });
       const nw = netWorthFrom(db, today);
       if (nw.total <= D.ZERO || nw.unconverted.length) fail(`demo ${today}: net worth ${D.format(nw.total, 0)}, unconverted ${nw.unconverted.length}`);
+      // The two FCNs always tell apart, and neither has met its early-exit terms.
+      const room = allStructured(db).filter((p) => p.kind === 'fcn').map((p) => {
+        const us = underlyings(db, p, p.observation_start!);
+        if (us.every((u) => u.locked)) fail(`demo ${today}: ${p.code} would have been called early`);
+        if (balanceOn(db, p.account_id, today) !== D.fromMinor(p.notional)) fail(`demo ${today}: ${p.code} holds ${D.format(balanceOn(db, p.account_id, today), 2)}`);
+        return Math.min(...us.map((u) => 1 - Number(p.conversion_level) / Number(D.toString(u.ratio!, 6))));
+      });
+      if (room.length !== 2 || !(room[0]! > 0.3) || !(room[1]! > 0 && room[1]! < 0.1)) fail(`demo ${today}: room above the conversion prices ${room}`);
     } catch (e) {
       fail(`demo with DEMO_TODAY=${today}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
