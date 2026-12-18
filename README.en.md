@@ -11,6 +11,7 @@ owe, and how much of each month's income is spent and how much is left.**
 
 > Screenshots and demo pages show the built-in synthetic demo ledger, not a real person's data.
 
+- **Let an AI answer from your own ledger**: Claude, Cursor and other AI clients that support MCP can look up your net worth, holdings, allocation and currency exposure, how far your structured notes are from their conversion prices, bond yields and coupons, your income and spending, and any cash shortfalls coming up in the next 30 days. Ask "should this month's surplus go into investments or stay in cash?" and it answers from your own figures. Read-only by default; Fenhao calculates the figures from your ledger so you can check them, and the AI supplies the advice. [See what an AI can look up](docs/agents.md)
 - **What you earn, spend and keep each month**: monthly income and spending trends and the year's surplus at a glance, with a single month's net on the Reports page; mortgage principal is listed separately, not counted as spending. [See the cash flow page](https://aldix.github.io/fenhao-demo/spending.html)
 - **Which account will run short next month**: scheduled income and payments are carried 30 days ahead, so you know early which day an account goes negative and how much to top up. [See what is scheduled](https://aldix.github.io/fenhao-demo/recurring.html)
 - **How your net worth moves**: a monthly curve, each month end valued at the prices and exchange rates of the time. [See the curve](https://aldix.github.io/fenhao-demo/net-worth.html)
@@ -28,7 +29,7 @@ owe, and how much of each month's income is spent and how much is left.**
   | Savings and investment-linked policies, labour pension | Counted in net worth at statement value, with each policy's own return |
   | Foreign-currency assets | Exposure by currency and sensitivity to exchange rates |
 
-- **Numbers you can verify, and an AI can read, read-only**: a missing price is flagged, never counted as 0; save a baseline, run one check after an upgrade, and you know whether every account's balance on the baseline date is still the same. The ledger stays on your computer; with a cloud AI, the figures it looks up are sent to that service. [See the ledger health page](https://aldix.github.io/fenhao-demo/health.html)
+- **Numbers you can verify**: a missing price is flagged, never counted as 0; save a baseline, run one check after an upgrade, and you know whether every account's balance on the baseline date is still the same. The ledger stays on your computer; with a cloud AI, the figures it looks up are sent to that service. [See the ledger health page](https://aldix.github.io/fenhao-demo/health.html)
 
 ## Try it in a minute
 

@@ -46,6 +46,24 @@ transfers (not the same as money added to the bank or free to spend); food and m
 interest are the two largest costs. The table is Fenhao's arithmetic; the reading is the
 agent's. Fenhao does not generate or guarantee investment advice.
 
+Investment detail is there too. On the same demo ledger, queried on 2026-11-06 (prices,
+stress losses and the accrual days follow the day of the query, not only `DEMO_TODAY`),
+"Which of my structured notes is riskiest?" leads the agent to call `structured_notes`,
+which returns:
+
+| Tool result | |
+|---|---|
+| DEMO-FCN-B (principal 10,000 USD) | status danger; worst underlying DEMO-ORC can fall 5.6% before reaching its conversion price |
+| DEMO-FCN-A (principal 15,000 USD) | status safe; worst underlying DEMO-LKS can fall 38.2% before reaching its conversion price |
+| Stress test: every underlying down 10% / 40% | DEMO-FCN-B breached, loss 14,402 TWD / both breached, loss 125,244 TWD |
+| Range accrual DEMO-RA-1, period 2026-10-10 to 2027-01-10 | 9 of the 28 settled days accrued; coupon estimate 14.67-119.02 USD (cap 150) |
+
+From that the agent can point at FCN B and weigh for itself whether to reduce or spread the
+risk; again, the figures are Fenhao's and the judgement is the agent's. `allocation` and
+`bonds` add the allocation, currency exposure (a 5% rise of the TWD would take about
+656,799 TWD off this household's net worth) and each bond's yield and coupons over the next
+12 months.
+
 The ledger stays on your machine, but **with a cloud AI the figures a query returns are sent to
 that AI service**. Fenhao itself calls no model. Setup and the tool list are below.
 
@@ -146,6 +164,9 @@ positive and leaving its account. Each result has a one-line summary and structu
 | `ledger_health` | The 帳本健康度 page's checks (one implementation, `health.ts`): baseline check, balance assertions, unmapped category roles, unconverted currencies, unpriced and stale positions, disabled sources, stale FX, gaps in the FX history into the base currency (`base_currency`, `fx_history_gaps`), possible duplicates, uncategorised entries, overdue bills; a score and a `fix_at` page per check |
 | `list_assertions` | Balance assertions (statement balances the user recorded) with the ledger balance on that date and the difference; optionally for one account |
 | `list_categories`, `list_payees` | Names to use in entries |
+| `structured_notes` | The 結構型商品 page's figures: each FCN's principal, status, worst underlying and its buffer to the conversion price, every underlying against its initial price, next coupon; each range accrual's current period (accruing days, coupon min / max / likely); the stress test (every underlying falling together, delivery-day loss in the base currency); combined exposure per underlying |
+| `bonds` | The 債券 page's figures: face, cost, coupon, maturity, market price and value, unrealised gain, current yield, YTM, coupons received and expected over the next 12 months, missing terms, totals per currency |
+| `allocation` | The 資產配置 page's figures: by class, by market, currency exposure (native and converted, liabilities netted), the fall in net worth if the base currency rises 5 / 10 / 20%, largest positions (`top`), concentration |
 
 With write access:
 
@@ -205,8 +226,22 @@ category's entries over two years), dated before the baseline, dated in the futu
 account, new payee, no category. Categories must be existing full names; an unknown one is
 refused, never created.
 
+Ratios and rates in the investment tools (buffers, shares, yields) are decimal-string
+fractions: `"0.055556"` is 5.56%. Each tool formats the result its page renders
+(`structuredRisk`, `accrual`/`accrualCoupon`, `bondViews`/`bondTotals`, `incomeForecast`,
+`computeAllocation`/`fxSensitivity`); `npm test` compares them with the pages row by row.
+What is unknown stays unknown: a holding without a price (`unpriced`), a currency without a
+rate (`unconverted`), a bond account without terms (`accounts_without_terms`) or coupon rate
+(`missing`, coupon fields null), a range accrual without fixings
+(`range_accruals_missing_fixings`, `coupon_likely` null when no day is resolved) and an
+exposure with an unknown part (`total_base` null) all set `incomplete`. Fenhao gives no
+investment advice; the server's instructions tell the agent to present any suggestion as its
+own judgement.
+
 Prompts: `record_entries` (record something described in words, with the preview-and-approve
-procedure spelled out) and `monthly_review` (a read-only summary).
+procedure spelled out), `monthly_review` (a read-only summary) and `portfolio_review` (a
+read-only review of allocation, currency exposure, structured notes, bonds, income and cash,
+any suggestion labelled as the agent's own).
 
 ## What is logged
 

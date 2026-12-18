@@ -107,6 +107,8 @@ export interface Allocation {
   marketTotal: D.Dec;
   /** Currencies held but with no rate: left out of every figure above (rule 2), named so the page can say so. */
   unconverted: string[];
+  /** Holdings with no price on `asOf`: left out of every figure above (rule 2), named so the page can say so. */
+  unpriced: Array<{ securityId: number; security: string; accountId: number; account: string; quantity: D.Dec; currency: string }>;
   exposures: Exposure[];
   concentration: Concentration;
   /** Every line behind `byClass`, so a class can be opened up. */
@@ -251,6 +253,7 @@ function computeAllocationUncached(db: DB, asOf?: string, opts: AllocationOption
   const heldQty = new Map<number, D.Dec>();
   // A security can sit in more than one account; link to whichever holds most.
   const primaryAccount = new Map<number, { accountId: number; value: D.Dec }>();
+  const unpriced: Allocation['unpriced'] = [];
   for (const [aid, per] of shares) {
     const acc = accounts.get(aid);
     if (!acc) continue;
@@ -258,6 +261,7 @@ function computeAllocationUncached(db: DB, asOf?: string, opts: AllocationOption
       if (qty === D.ZERO) continue;
       const sec = securities.get(sid);
       const px = prices.get(sid);
+      if (sec && !px) unpriced.push({ securityId: sid, security: sec.name, accountId: aid, account: acc.name, quantity: qty, currency: sec.currency });
       if (!sec || !px) continue;
       const native = D.mul(qty, px.price);
       bumpNative(native, sec.currency);
@@ -438,6 +442,7 @@ function computeAllocationUncached(db: DB, asOf?: string, opts: AllocationOption
     ),
     marketTotal,
     unconverted: [...unconverted],
+    unpriced,
     estimated: members.filter((m) => m.estimatedFrom && m.base !== D.ZERO).length,
     exposures: exposureList,
     members: members
@@ -459,6 +464,34 @@ function computeAllocationUncached(db: DB, asOf?: string, opts: AllocationOption
       top5: shareOf(5),
       top10: shareOf(10),
     },
+  };
+}
+
+/** Rises of the base currency the 幣別曝險 card prices: 5%, 10%, 20%. */
+export const FX_SHOCKS = ['0.05', '0.10', '0.20'] as const;
+
+export interface FxSensitivity {
+  /** Net worth held in currencies other than the base, converted (liabilities netted). */
+  foreignNet: D.Dec;
+  /** foreignNet as a share of net worth; null when net worth is zero. */
+  shareOfNetWorth: D.Dec | null;
+  /** How much net worth falls if the base currency rises by `rise` against every other one. */
+  drops: Array<{ rise: string; loss: D.Dec }>;
+}
+
+/**
+ * What a stronger base currency costs: the foreign net position times the
+ * rise, the figure the 資產配置 page states under its currency table. A
+ * currency without a rate is not in `byCurrency` amounts (it is in
+ * `unconverted`), so it is left out here too.
+ */
+export function fxSensitivity(a: Allocation, base: string): FxSensitivity {
+  const own = a.byCurrency.find((c) => c.currency === base);
+  const foreignNet = a.netWorth - (own?.net ?? D.ZERO);
+  return {
+    foreignNet,
+    shareOfNetWorth: a.netWorth === D.ZERO ? null : D.div(foreignNet, a.netWorth),
+    drops: FX_SHOCKS.map((rise) => ({ rise, loss: D.mul(foreignNet, D.parse(rise)) })),
   };
 }
 

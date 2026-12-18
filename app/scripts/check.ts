@@ -2805,7 +2805,7 @@ function noteFixture(db: import('../src/db.js').DB, accountId: number, addEntry:
 function noteRiskJson(db: import('../src/db.js').DB, R: typeof import('../src/risk.js'), accountId: number): string {
   const n = R.structuredRisk(db).notes.find((x) => x.product.account_id === accountId);
   if (!n) return 'null';
-  return JSON.stringify({ ...n, rate: undefined, product: normalTerms({ ...n.product, account_id: 0 }) }, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+  return JSON.stringify({ ...n, rate: undefined, principalBase: undefined, product: normalTerms({ ...n.product, account_id: 0 }) }, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
 }
 
 /** Structured terms with decimal strings in canonical form, for comparing two notes by value. */
@@ -3233,10 +3233,13 @@ async function mcpAgents(home: string, env: NodeJS.ProcessEnv, base: string): Pr
     ['list_assertions', {}],
     ['list_categories', {}],
     ['list_payees', {}],
+    ['structured_notes', {}],
+    ['bonds', {}],
+    ['allocation', {}],
   ];
   const WRITE_TOOLS = ['propose_entry', 'propose_entries', 'propose_bill_post', 'propose_trade', 'propose_dividend', 'propose_edit', 'propose_delete', 'confirm_draft', 'discard_draft', 'list_agent_batches', 'undo_batch'];
   // Money fields must be decimal strings (or null): never a JSON number.
-  const MONEY = /^(amount|total|assets|liabilities|balance|cash|holdings_value|value_in_base|native|income|expense|net|contracted|projected|before|after|change|cost_basis|market_value|market_value_base|unrealised|top_up_needed|trigger_amount|balance_before|balance_after|amount_stored|to_amount_stored|to_amount|expected|actual|delta|extra)$/;
+  const MONEY = /^(amount|total|assets|liabilities|balance|cash|holdings_value|value_in_base|native|income|expense|net|contracted|projected|before|after|change|cost_basis|market_value|market_value_base|unrealised|top_up_needed|trigger_amount|balance_before|balance_after|amount_stored|to_amount_stored|to_amount|expected|actual|delta|extra|principal|principal_base|total_principal_base|loss_base|direct_base|linked_base|total_base|face|cost|annual_coupon|coupons_received|coupon_cap|coupon_min|coupon_max|coupon_likely|native_assets|native_liabilities|native_net|net_worth|net_worth_change|foreign_net|market_total|direct_base_known_part|total_base_known_part)$/;
   const shapeErrors = (v: unknown, path: string, out: string[]) => {
     if (typeof v === 'number' && !Number.isInteger(v)) out.push(`${path} is a float (${v})`);
     if (Array.isArray(v)) v.forEach((x, i) => shapeErrors(x, `${path}[${i}]`, out));
@@ -3331,6 +3334,305 @@ async function mcpAgents(home: string, env: NodeJS.ProcessEnv, base: string): Pr
     if ((await call(reader, 'list_accounts', {})).isError) fail('read token cannot read');
   } finally {
     await reader.close();
+  }
+
+  // Investment tools: the same figures the 結構型商品, 債券 and 資產配置 pages show, row by row and with their signs,
+  // and every gap (no price, no rate, no terms, no fixing) reported as incomplete rather than as a figure.
+  {
+    const D = await import('../src/decimal.js');
+    const R = await import('../src/mcp/read.js');
+    const money0 = (v: string) => D.format(D.parse(v), 0);
+    const pc1 = (v: string) => `${(Number(v) * 100).toFixed(1)}%`;
+    const problems: string[] = [];
+    const need = (cond: unknown, what: string) => {
+      if (!cond) problems.push(what);
+    };
+    /** The HTML of one table row (or card) that contains `key`. */
+    const rowOf = (html: string, key: string, open = '<tr', close = '</tr>') => {
+      const at = html.indexOf(key);
+      if (at < 0) return '';
+      const from = html.lastIndexOf(open, at);
+      const to = html.indexOf(close, at);
+      return from < 0 || to < 0 ? '' : html.slice(from, to);
+    };
+    type Und = { symbol: string; priced: boolean; buffer_to_conversion: string | null };
+    type Fcn = { code: string; status: string; principal: string; worst_underlying: string | null; buffer_to_conversion: string | null; underlyings: Und[] };
+    type Cp = { coupon_min: string; coupon_max: string; coupon_likely: string | null; accruing_days: number; total_days: number; elapsed_days_without_fixing: number };
+    type Ra = { code: string; account: { id: number }; current_period: Cp | null };
+    type Sn = {
+      incomplete: boolean;
+      fcns: Fcn[];
+      range_accruals: Ra[];
+      range_accruals_missing_fixings: string[];
+      stress_test: Array<{ shock: string; breached: string[]; loss_base: string }>;
+      underlying_exposure: Array<{ symbol: string; direct_base: string | null; linked_base: string; total_base: string | null; linked_notes_without_rate: string[] }>;
+      total_principal_base: string;
+    };
+    type Bond = { account: { id: number; name: string }; market_value: string | null; ytm: string | null; annual_coupon: string | null; coupon_rate: string | null; missing: string[]; next_12m_coupons: { total: string; payments: Array<{ amount: string }> } | null };
+    type Bd = { incomplete: boolean; bonds: Bond[]; accounts_without_terms: Array<{ id: number }>; totals_by_currency: Array<{ currency: string; annual_coupon: string; market_value: string }> };
+    type Al = {
+      incomplete: boolean;
+      unpriced: Array<{ security: string }>;
+      assets: string;
+      fx_sensitivity: { foreign_net: string; base_currency_rises: Array<{ rise: string; net_worth_change: string }> };
+      top_positions: unknown[];
+    };
+    const inv = await httpClient(readToken.token);
+    try {
+      const sn = (await call(inv, 'structured_notes', {})).structuredContent as Sn;
+      const sPage = await (await fetch(base + '/structured')).text();
+      need(sn.fcns.length === 2 && sn.range_accruals.length === 1, `demo notes: ${sn.fcns.length} FCN, ${sn.range_accruals.length} range accrual`);
+      need(sn.incomplete === false && sn.range_accruals_missing_fixings.length === 0, `structured_notes on the full demo is incomplete: ${JSON.stringify(sn.range_accruals_missing_fixings)}`);
+      for (const n of sn.fcns) {
+        need(n.status !== 'unpriced' && n.buffer_to_conversion !== null && n.worst_underlying, `${n.code}: status ${n.status}, buffer ${n.buffer_to_conversion}`);
+        const card = rowOf(sPage, `<h2>${n.code}`, '<section', '</section>') || rowOf(sPage, n.code, '<section', '</section>');
+        need(card.includes(money0(n.principal)), `${n.code} principal ${n.principal} not on its card`);
+        for (const u of n.underlyings) {
+          need(u.priced && u.buffer_to_conversion !== null, `${n.code} ${u.symbol} unpriced`);
+          const row = rowOf(card, u.symbol);
+          const b = Number(u.buffer_to_conversion);
+          need(b > 0 ? row.includes(`可再跌 ${pc1(u.buffer_to_conversion!)}`) : row.includes('已跌破'), `${n.code} ${u.symbol} buffer ${u.buffer_to_conversion} vs its page row`);
+        }
+      }
+      for (const st of sn.stress_test) {
+        const label = st.shock === '0.00' ? '維持現價' : `${(Number(st.shock) * 100).toFixed(0)}%`;
+        const row = rowOf(sPage, `">${label}</td>`);
+        need(row, `stress row ${label} not found`);
+        need(st.loss_base === '0.00' ? st.breached.length === 0 : row.includes(`−${money0(st.loss_base)}`), `stress ${st.shock}: ${st.loss_base} vs ${row.replace(/<[^>]+>/g, ' ').trim()}`);
+        for (const code of st.breached) need(row.includes(code), `stress ${st.shock}: ${code} not breached on the page`);
+      }
+      need(sn.stress_test.some((st) => st.breached.length > 0), 'no stress row breaches anything: the comparison proves nothing');
+      for (const e of sn.underlying_exposure) {
+        need(e.total_base !== null && e.direct_base !== null, `exposure ${e.symbol} unknown on the full demo`);
+        if (e.total_base) need(rowOf(sPage.slice(sPage.indexOf('標的合併曝險')), `${e.symbol}</span>`).includes(`<b>${money0(e.total_base)}</b>`), `exposure ${e.symbol} total ${e.total_base}`);
+      }
+      for (const r of sn.range_accruals) {
+        const cp = r.current_period;
+        need(cp && cp.coupon_likely !== null, `range accrual ${r.code}: ${JSON.stringify(cp)}`);
+        if (!cp) continue;
+        const aPage = await (await fetch(base + `/account?id=${r.account.id}`)).text();
+        need(aPage.includes(`${money0(cp.coupon_min)}–${money0(cp.coupon_max)}`), `range accrual estimate ${money0(cp.coupon_min)}–${money0(cp.coupon_max)}`);
+        need(aPage.includes(`${cp.accruing_days}<span class="hero-cur">/ ${cp.total_days}`), `range accrual days ${cp.accruing_days}/${cp.total_days}`);
+      }
+
+      const bd = (await call(inv, 'bonds', {})).structuredContent as Bd;
+      const bPage = await (await fetch(base + '/bonds')).text();
+      need(bd.bonds.length === 1 && bd.incomplete === false && bd.accounts_without_terms.length === 0, `demo bonds: ${JSON.stringify({ n: bd.bonds.length, incomplete: bd.incomplete })}`);
+      for (const b of bd.bonds) {
+        need(b.market_value && b.ytm && b.annual_coupon && b.next_12m_coupons, `bond ${b.account.name} has nulls on the full demo`);
+        const row = rowOf(bPage, `/bonds/edit?account=${b.account.id}"`);
+        if (b.market_value) need(row.includes(money0(b.market_value)), `bond ${b.account.name} market value ${b.market_value} vs its row`);
+        if (b.ytm) need(row.includes(`${(Number(b.ytm) * 100).toFixed(2)}%`), `bond ytm ${b.ytm} vs its row`);
+        if (b.next_12m_coupons && b.annual_coupon) need(b.next_12m_coupons.payments.length === 2 && b.next_12m_coupons.total === b.annual_coupon, `bond 12-month coupons ${JSON.stringify(b.next_12m_coupons)}`);
+      }
+      for (const t of bd.totals_by_currency) {
+        const row = rowOf(bPage, `<b>${t.currency}</b>`);
+        need(row.includes(money0(t.annual_coupon)) && row.includes(money0(t.market_value)), `bond totals ${t.currency} vs the 合計 row`);
+      }
+
+      const al = (await call(inv, 'allocation', { top: 5 })).structuredContent as Al;
+      const aPage = await (await fetch(base + '/allocation')).text();
+      need(al.incomplete === false && al.unpriced.length === 0, 'allocation incomplete on the full demo');
+      const fn = D.parse(al.fx_sensitivity.foreign_net);
+      need(fn > D.ZERO, `foreign net ${al.fx_sensitivity.foreign_net} should be positive on the demo`);
+      for (const r of al.fx_sensitivity.base_currency_rises) {
+        const expected = D.toString(-D.mul(fn, D.parse(r.rise)), 2);
+        need(r.net_worth_change === expected, `fx rise ${r.rise}: ${r.net_worth_change}, expected ${expected} (signed)`);
+      }
+      const drops = al.fx_sensitivity.base_currency_rises.map((r) => `<b>${money0(D.toString(-D.parse(r.net_worth_change), 2))}</b>`).join(' / ');
+      need(aPage.includes(`<b>${money0(al.fx_sensitivity.foreign_net)} `) && aPage.includes(drops), `fx sensitivity ${drops} vs /allocation`);
+      need(al.top_positions.length === 5, `allocation top=5 gave ${al.top_positions.length}`);
+    } finally {
+      await inv.close();
+    }
+
+    // Gaps, each in a transaction rolled back afterwards (no cache, so nothing stale leaks out).
+    const { open: openDb } = await import('../src/db.js');
+    const ROLLBACK = new Error('rollback');
+    const RK = await import('../src/risk.js');
+    const prevNoCache = process.env.FENHAO_NO_CACHE;
+    process.env.FENHAO_NO_CACHE = '1';
+    const scenario = <T,>(what: string, fn: (db: ReturnType<typeof openDb>) => T): T | undefined => {
+      const db = openDb();
+      let out: T | undefined;
+      try {
+        db.transaction(() => {
+          out = fn(db);
+          throw ROLLBACK;
+        })();
+      } catch (e) {
+        if (e !== ROLLBACK) problems.push(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        db.close();
+      }
+      return out;
+    };
+    try {
+      // AI-01: one held security without a price (FX intact), then a currency without a rate.
+      scenario('unpriced holding', (db) => {
+        const before = R.allocation(db, {}).data as unknown as Al;
+        const sid = (db.prepare("SELECT s.id FROM securities s JOIN trades tr ON tr.security_id = s.id WHERE s.currency = 'USD' GROUP BY s.id ORDER BY s.id LIMIT 1").get() as { id: number }).id;
+        db.prepare('DELETE FROM security_prices WHERE security_id = ?').run(sid);
+        const al = R.allocation(db, {});
+        const d = al.data as unknown as Al;
+        need(d.incomplete === true && d.unpriced.length >= 1 && /INCOMPLETE: \d+ holding/.test(al.summary), `unpriced holding not reported: ${al.summary}`);
+        need(D.parse(d.assets) < D.parse(before.assets), 'unpriced holding: assets did not shrink (test proves nothing)');
+      });
+      scenario('no USD rate', (db) => {
+        db.prepare("DELETE FROM fx_rates WHERE base = 'USD'").run();
+        const d = R.allocation(db, {}).data as unknown as Al & { unconverted: string[] };
+        need(d.incomplete === true && d.unconverted.includes('USD'), `no USD rate: ${JSON.stringify(d.unconverted)}`);
+        const sn = R.structuredNotes(db).data as unknown as Sn;
+        need(sn.incomplete === true && sn.underlying_exposure.every((e) => e.total_base === null && e.linked_notes_without_rate.length > 0), 'no USD rate: structured exposure still claims a total');
+      });
+      // AI-02: bond terms gone; coupon rate unknown; a real zero coupon.
+      scenario('bond without terms', (db) => {
+        db.prepare('DELETE FROM bond_coupon_steps').run();
+        db.prepare('DELETE FROM bond_terms').run();
+        const r = R.bonds(db);
+        const d = r.data as unknown as Bd;
+        need(d.incomplete === true && d.accounts_without_terms.length === 1 && /no terms yet/.test(r.summary), `bond without terms: ${r.summary}`);
+      });
+      scenario('bond coupon rate unknown', (db) => {
+        db.prepare('UPDATE bond_terms SET coupon_rate = NULL').run();
+        const d = R.bonds(db).data as unknown as Bd;
+        const b = d.bonds[0]!;
+        need(d.incomplete === true && b.annual_coupon === null && b.next_12m_coupons === null && b.missing.includes('coupon_rate'), `coupon rate unknown: ${JSON.stringify(b).slice(0, 300)}`);
+      });
+      scenario('zero-coupon bond', (db) => {
+        db.prepare("UPDATE bond_terms SET coupon_rate = '0'").run();
+        const d = R.bonds(db).data as unknown as Bd;
+        const b = d.bonds[0]!;
+        need(d.incomplete === false && b.annual_coupon === '0.00' && b.missing.length === 0 && b.next_12m_coupons !== null, `zero coupon: ${JSON.stringify(b).slice(0, 300)}`);
+      });
+      // AI-04: a payment of another kind under the bond's display name never counts as the bond's.
+      scenario('same-name payment', (db) => {
+        const before = (R.bonds(db).data as unknown as Bd).bonds[0]!;
+        const bondName = before.account.name;
+        const note = db.prepare("SELECT a.id FROM structured_products s JOIN accounts a ON a.id = s.account_id WHERE s.kind = 'fcn' LIMIT 1").get() as { id: number };
+        db.prepare('UPDATE accounts SET name = ? WHERE id = ?').run(bondName, note.id);
+        const after = (R.bonds(db).data as unknown as Bd).bonds[0]!;
+        need(after.next_12m_coupons?.total === before.next_12m_coupons?.total, `same-name payment entered the bond: ${before.next_12m_coupons?.total} -> ${after.next_12m_coupons?.total}`);
+      });
+      // AI-03: no fixing at all, and a fixing gap inside the period.
+      const raSeries = (db: ReturnType<typeof openDb>) =>
+        (db.prepare("SELECT COALESCE(accrual_series, 'USD_SOFR_CMS_10Y') AS s FROM structured_products WHERE kind = 'range_accrual'").get() as { s: string }).s;
+      scenario('no fixings', (db) => {
+        db.prepare('DELETE FROM reference_rates WHERE series = ?').run(raSeries(db));
+        const r = R.structuredNotes(db);
+        const cp = (r.data as unknown as Sn).range_accruals[0]!.current_period!;
+        need(cp.coupon_likely === null && (r.data as unknown as Sn).incomplete === true && /lack reference-rate fixings/.test(r.summary), `no fixings: likely ${cp.coupon_likely}, ${r.summary}`);
+      });
+      scenario('fixing gap', (db) => {
+        const s = raSeries(db);
+        const last = (db.prepare('SELECT MAX(date) AS d FROM reference_rates WHERE series = ?').get(s) as { d: string }).d;
+        const cut = new Date(Date.parse(last) - 5 * 86400_000).toISOString().slice(0, 10);
+        const pre = (R.structuredNotes(db).data as unknown as Sn).range_accruals[0]!.current_period!;
+        db.prepare('DELETE FROM reference_rates WHERE series = ? AND date > ?').run(s, cut);
+        const sn = R.structuredNotes(db).data as unknown as Sn;
+        const cp = sn.range_accruals[0]!.current_period!;
+        need(cp.elapsed_days_without_fixing >= 5 && cp.coupon_likely !== null && sn.range_accruals_missing_fixings.length === 1, `fixing gap: ${JSON.stringify(cp)}`);
+        need(pre.elapsed_days_without_fixing === 0, `fixing gap: the full demo already lacked fixings (${pre.elapsed_days_without_fixing})`);
+      });
+      // AI-07: an FCN with one unpriced leg sits out every stress row; the rest is the fully priced subset's loss.
+      const priceAt = (db: ReturnType<typeof openDb>, symbol: string, price: string) => {
+        const sid = (db.prepare('SELECT id FROM securities WHERE quote_symbol = ?').get(symbol) as { id: number }).id;
+        const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+        db.prepare('DELETE FROM security_prices WHERE security_id = ? AND date >= ?').run(sid, day);
+        db.prepare("INSERT INTO security_prices (security_id, date, price, source) VALUES (?, ?, ?, 'check')").run(sid, day, price);
+      };
+      scenario('one unpriced leg', (db) => {
+        const sid = (db.prepare("SELECT id FROM securities WHERE quote_symbol = 'DEMO-ORC'").get() as { id: number }).id;
+        db.prepare('DELETE FROM security_prices WHERE security_id = ?').run(sid);
+        const sn = R.structuredNotes(db).data as unknown as Sn & { stress_test_excluded: Array<{ code: string; reason: string }>; partly_priced_notes: string[] };
+        need(sn.partly_priced_notes.includes('DEMO-FCN-B') && sn.stress_test_excluded.some((x) => x.code === 'DEMO-FCN-B' && x.reason === 'unpriced'), `unpriced leg: ${JSON.stringify(sn.stress_test_excluded)}`);
+        const risk = RK.structuredRisk(db);
+        for (const st of sn.stress_test) {
+          need(!st.breached.includes('DEMO-FCN-B'), `unpriced leg: DEMO-FCN-B breached at ${st.shock}`);
+          let expected = D.ZERO;
+          for (const n of risk.notes.filter((x) => x.unpricedLegs.length === 0 && x.rate && x.worst?.ratio && x.product.conversion_level))
+            expected += D.mul(RK.conversionLoss(n.principal, D.mul(n.worst!.ratio!, D.parse(String(1 + Number(st.shock)))), D.parse(n.product.conversion_level!)), n.rate!);
+          need(st.loss_base === D.toString(expected, 2), `unpriced leg: loss at ${st.shock} ${st.loss_base}, fully priced subset ${D.toString(expected, 2)}`);
+        }
+        // Without the exclusion the remaining leg alone would breach B somewhere: the test bites.
+        const smt = risk.notes.find((n) => n.product.code === 'DEMO-FCN-B')!.underlyings.find((u) => u.ratio !== null)!;
+        need(D.mul(smt.ratio!, D.parse('0.6')) < D.parse('0.68'), 'unpriced leg: the remaining underlying would never breach, the test proves nothing');
+      });
+      // AI-09: exclusions go by account: a second note with B's code, fully priced, keeps every loss it had.
+      type Ex = { accountId: number; code: string; reason: string };
+      scenario('shared product code', (db) => {
+        const sid = (db.prepare("SELECT id FROM securities WHERE quote_symbol = 'DEMO-ORC'").get() as { id: number }).id;
+        db.prepare('DELETE FROM security_prices WHERE security_id = ?').run(sid);
+        const before = R.structuredNotes(db).data as unknown as Sn & { stress_test_excluded: Ex[] };
+        const bId = (db.prepare("SELECT account_id FROM structured_products WHERE code = 'DEMO-FCN-B'").get() as { account_id: number }).account_id;
+        db.prepare("UPDATE structured_products SET code = 'DEMO-FCN-B' WHERE code = 'DEMO-FCN-A'").run();
+        const after = R.structuredNotes(db).data as unknown as Sn & { stress_test_excluded: Ex[] };
+        need(JSON.stringify(after.stress_test_excluded.map((x) => [x.accountId, x.reason])) === JSON.stringify([[bId, 'unpriced']]), `shared code: excluded ${JSON.stringify(after.stress_test_excluded)}`);
+        need(after.stress_test.map((x) => x.loss_base).join() === before.stress_test.map((x) => x.loss_base).join(), `shared code: losses ${after.stress_test.map((x) => x.loss_base)} vs ${before.stress_test.map((x) => x.loss_base)}`);
+        need(before.stress_test.some((x) => x.loss_base !== '0.00'), 'shared code: no loss to lose, the test proves nothing');
+      });
+      // AI-10: no conversion level is its own reason, with no false quote warning; principal and exposure unchanged.
+      scenario('no conversion level', (db) => {
+        const before = R.structuredNotes(db).data as unknown as Sn;
+        db.prepare("UPDATE structured_products SET conversion_level = NULL WHERE code = 'DEMO-FCN-B'").run();
+        const r = R.structuredNotes(db);
+        const d = r.data as unknown as Sn & { stress_test_excluded: Ex[]; partly_priced_notes: string[]; notes_without_conversion_level: string[] };
+        const b = d.fcns.find((n) => n.code === 'DEMO-FCN-B')!;
+        need(d.stress_test_excluded.length === 1 && d.stress_test_excluded[0]!.reason === 'no_conversion_level', `no conversion level: excluded ${JSON.stringify(d.stress_test_excluded)}`);
+        need(d.partly_priced_notes.length === 0 && !/without a price/.test(r.summary) && /no conversion level/.test(r.summary) && d.incomplete === true, `no conversion level: ${r.summary}`);
+        need(b.status === 'no_conversion_level' && b.underlyings.every((u) => u.priced), `no conversion level: B ${b.status}`);
+        need(d.total_principal_base === before.total_principal_base && JSON.stringify(d.underlying_exposure) === JSON.stringify(before.underlying_exposure), 'no conversion level: principal or exposure changed');
+        need(!d.stress_test.some((x) => x.breached.includes('DEMO-FCN-B')), 'no conversion level: B still stressed');
+      });
+      // AI-11: an FCN whose terms list no underlying: excluded by account, incomplete, principal kept, not blamed on the conversion level.
+      scenario('no underlyings', (db) => {
+        const before = R.structuredNotes(db).data as unknown as Sn;
+        const bId = (db.prepare("SELECT account_id FROM structured_products WHERE code = 'DEMO-FCN-B'").get() as { account_id: number }).account_id;
+        db.prepare('DELETE FROM structured_underlyings WHERE account_id = ?').run(bId);
+        const r = R.structuredNotes(db);
+        const d = r.data as unknown as Sn & { stress_test_excluded: Ex[]; notes_without_conversion_level: string[]; notes_without_underlyings: Array<{ account_id: number }> };
+        const b = d.fcns.find((n) => n.code === 'DEMO-FCN-B')!;
+        need(b.status === 'no_underlyings' && d.incomplete === true && /list no underlyings/.test(r.summary), `no underlyings: ${b.status}, ${r.summary}`);
+        need(JSON.stringify(d.stress_test_excluded.map((x) => [x.accountId, x.reason])) === JSON.stringify([[bId, 'no_underlyings']]), `no underlyings: excluded ${JSON.stringify(d.stress_test_excluded)}`);
+        need(d.notes_without_conversion_level.length === 0 && d.notes_without_underlyings.length === 1 && d.notes_without_underlyings[0]!.account_id === bId, 'no underlyings: blamed on something else');
+        need(d.total_principal_base === before.total_principal_base, 'no underlyings: principal changed');
+        const risk = RK.structuredRisk(db);
+        for (const st of d.stress_test) {
+          let expected = D.ZERO;
+          for (const n of risk.notes.filter((x) => x.underlyings.length && x.unpricedLegs.length === 0 && x.rate && x.worst?.ratio && x.product.conversion_level))
+            expected += D.mul(RK.conversionLoss(n.principal, D.mul(n.worst!.ratio!, D.parse(String(1 + Number(st.shock)))), D.parse(n.product.conversion_level!)), n.rate!);
+          need(st.loss_base === D.toString(expected, 2) && !st.breached.includes('DEMO-FCN-B'), `no underlyings: loss at ${st.shock} ${st.loss_base}, priced subset ${D.toString(expected, 2)}`);
+        }
+      });
+      // AI-08: the breach wording, below, at and above the conversion price (initial 80 x 0.68 = 54.40).
+      for (const [price, says] of [
+        ['43.52', /DEMO-ORC is 20\.0% below its conversion price/],
+        ['54.4', /DEMO-ORC is at its conversion price/],
+        ['57.6', /DEMO-ORC can fall 5\.6% before reaching its conversion price/],
+      ] as const)
+        scenario(`DEMO-ORC at ${price}`, (db) => {
+          priceAt(db, 'DEMO-ORC', price);
+          const r = R.structuredNotes(db);
+          const b = (r.data as unknown as { fcns: Array<{ code: string; below_conversion: string | null }> }).fcns.find((n) => n.code === 'DEMO-FCN-B')!;
+          need(says.test(r.summary), `DEMO-ORC at ${price}: ${r.summary}`);
+          need(price === '43.52' ? b.below_conversion === '0.200000' : b.below_conversion === null, `DEMO-ORC at ${price}: below_conversion ${b.below_conversion}`);
+        });
+      // AI-05: a net foreign liability turns the sign of every FX change.
+      scenario('net foreign liability', (db) => {
+        db.prepare("INSERT INTO accounts (name, currency, asset_class, initial_balance) VALUES ('Check USD loan', 'USD', 'loan', -100000000)").run();
+        const d = R.allocation(db, {}).data as unknown as Al;
+        const fn = D.parse(d.fx_sensitivity.foreign_net);
+        need(fn < D.ZERO, `net foreign liability: foreign net ${d.fx_sensitivity.foreign_net}`);
+        for (const r of d.fx_sensitivity.base_currency_rises)
+          need(r.net_worth_change === D.toString(-D.mul(fn, D.parse(r.rise)), 2) && D.parse(r.net_worth_change) > D.ZERO, `net liability rise ${r.rise}: ${r.net_worth_change}`);
+      });
+    } finally {
+      if (prevNoCache === undefined) delete process.env.FENHAO_NO_CACHE;
+      else process.env.FENHAO_NO_CACHE = prevNoCache;
+    }
+    for (const m of problems.slice(0, 12)) fail(`investment tools: ${m}`);
+    if (!problems.length)
+      ok('investment tools: FCN buffers, stress rows, exposure, range-accrual estimate, bond rows, totals and signed FX changes match their pages row by row; unpriced holdings, missing rates, bond terms and fixings are reported as incomplete, a zero coupon is not, and a same-name payment stays out of a bond');
   }
 
   const d0 = open();
@@ -6668,6 +6970,17 @@ async function englishUi(home: string, env: NodeJS.ProcessEnv): Promise<void> {
       if (notOk.length) fail(`English demo health: ${notOk.map((i) => `${i.key}: ${i.summary}`).join('; ')}`);
       if (!unnamed.length && roles.n >= R.STARTER_ROLES.length && !cjk.length && !notOk.length)
         ok('English demo: starter tree named and given its roles, no Chinese in names or memos, health green');
+      // The demo on its pinned day: FCN B's worst name can fall about 5.6% before its conversion price (the AI docs quote it).
+      if (demoToday === '2026-11-06') {
+        const { structuredNotes } = await import('../src/mcp/read.js');
+        const sn = withClock(demoToday, () => withLocale('en', () => structuredNotes(db))).data as {
+          fcns: Array<{ code: string; status: string; worst_underlying: string; buffer_to_conversion: string }>;
+        };
+        const b = sn.fcns.find((n) => n.code === 'DEMO-FCN-B');
+        if (!b || b.status !== 'danger' || (Number(b.buffer_to_conversion) * 100).toFixed(1) !== '5.6' || b.worst_underlying !== 'DEMO-ORC')
+          fail(`structured_notes on the pinned demo: ${JSON.stringify(b)}`);
+        else ok(`structured_notes on the pinned demo: DEMO-FCN-B ${b.status}, DEMO-ORC can fall 5.6% before its conversion price`);
+      }
     } finally {
       db.close();
     }

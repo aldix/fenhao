@@ -8,9 +8,9 @@
 import type { DB } from '../db.js';
 import { dividendTotal, pendingActions } from '../actions.js';
 import * as D from '../decimal.js';
-import { computeAllocation } from '../allocation.js';
+import { computeAllocation, fxSensitivity } from '../allocation.js';
 import { isDate } from '../edits.js';
-import { bondViews } from '../bonds.js';
+import { bondMissing, bondTotals, bondViews } from '../bonds.js';
 import { dueCoupons, listCouponSkips, type DueCoupon } from '../coupons.js';
 import { postedGroups, type PostedGroup } from '../entry.js';
 import { netWorthCurve, type CurvePoint } from '../curve.js';
@@ -710,8 +710,8 @@ export function allocationPage(db: DB): string {
   const BASE = baseCurrency(db);
   const a = computeAllocation(db);
   const slots = new Map(a.byClass.map((c, i) => [c.key, i]));
-  const twd = a.byCurrency.find((c) => c.currency === BASE);
-  const foreignNet = a.netWorth - (twd?.net ?? D.ZERO);
+  const fxs = fxSensitivity(a, BASE);
+  const foreignNet = fxs.foreignNet;
   const c = a.concentration;
 
   return `
@@ -720,6 +720,10 @@ export function allocationPage(db: DB): string {
 ${
   a.unconverted.length
     ? note(t('<b>這些比例不完整</b>：{currencies} 沒有匯率，該幣別的部位沒有計入任何金額與分母。', { currencies: a.unconverted.map(esc).join(listSep()) }))
+    : ''
+}${
+  a.unpriced.length
+    ? note(t('<b>這些比例不完整</b>：{holdings} 沒有價格，沒有計入任何金額與分母。', { holdings: a.unpriced.map((u) => esc(t('{security}（{account}）', { security: u.security, account: u.account }))).join(listSep()) }))
     : ''
 }
 
@@ -770,11 +774,10 @@ ${card(
     `<p class="sub" style="margin:12px 0 0">${t('匯率為 1 單位外幣可換得的{baseName}，取自各幣別最新一筆紀錄。\n      來源：{sources}。', { baseName: baseName(BASE), sources: esc([...new Set(a.byCurrency.filter((x) => x.rateSource).map((x) => x.rateSource))].join(listSep())) })}</p>` +
     (foreignNet !== D.ZERO
       ? note(
-          t('外幣淨曝險 <b>{amount} {base}</b>，是淨資產的 <b>{pct}</b>。', { amount: money(foreignNet), base: BASE, pct: pct(D.div(foreignNet, a.netWorth), 0) }) +
+          t('外幣淨曝險 <b>{amount} {base}</b>，是淨資產的 <b>{pct}</b>。', { amount: money(foreignNet), base: BASE, pct: pct(fxs.shareOfNetWorth, 0) }) +
             t('{baseName}升值 5% / 10% / 20%，淨資產分別減少 ', { baseName: baseName(BASE) }) +
-            `<b>${money(D.div(foreignNet, D.parse('20')))}</b> / ` +
-            `<b>${money(D.div(foreignNet, D.parse('10')))}</b> / ` +
-            `<b>${money(D.div(foreignNet, D.parse('5')))}</b>${t('。')}`,
+            fxs.drops.map((d) => `<b>${money(d.loss)}</b>`).join(' / ') +
+            t('。'),
         )
       : ''),
   t('負債計入淨額'),
@@ -1609,16 +1612,8 @@ export function couponCards(db: DB, kind: 'bond' | 'structured', q?: URLSearchPa
 
 export function bondsPage(db: DB, q?: URLSearchParams): string {
   const bs = bondViews(db);
-  const byCur = new Map<string, { cost: D.Dec; mv: D.Dec; income: D.Dec; coupons: D.Dec }>();
-  for (const b of bs) {
-    const e = byCur.get(b.currency) ?? { cost: D.ZERO, mv: D.ZERO, income: D.ZERO, coupons: D.ZERO };
-    e.cost += b.cost;
-    e.mv += b.marketValue ?? b.cost;
-    e.income += b.annualIncome;
-    e.coupons += b.couponsReceived;
-    byCur.set(b.currency, e);
-  }
-  const missing = bs.filter((b) => !b.maturity_date || !b.market_price);
+  const byCur = bondTotals(bs);
+  const missing = bs.filter((b) => bondMissing(b).length > 0);
   const publicOn = sourceEnabled('public');
 
   return `
@@ -1673,8 +1668,8 @@ ${
           missing
             .map(
               (b) =>
-                `<div>${t('{account}：缺 {what}', { account: esc(b.account), what: [!b.maturity_date && tc('label', '到期日'), !b.market_price && tc('label', '市價')]
-                  .filter(Boolean)
+                `<div>${t('{account}：缺 {what}', { account: esc(b.account), what: bondMissing(b)
+                  .map((k) => ({ maturity_date: tc('label', '到期日'), market_price: tc('label', '市價'), coupon_rate: tc('label', '票面利率') })[k])
                   .join(listSep()) })}${b.note ? ` — ${esc(b.note)}` : ''}</div>`,
             )
             .join(''),

@@ -77,7 +77,8 @@ export interface BondView extends BondTerms {
   marketValue: D.Dec | null;
   unrealised: D.Dec | null;
   couponsReceived: D.Dec;
-  annualIncome: D.Dec;
+  /** Face x coupon rate; null when the rate is unknown (rule 2: not a zero coupon). */
+  annualIncome: D.Dec | null;
   currentYield: D.Dec | null;
   ytm: D.Dec | null;
   yearsToMaturity: number | null;
@@ -420,8 +421,7 @@ export function bondViews(db: DB, asOf?: string): BondView[] {
     const cost = D.fromMinor(r.cost_minor);
     const price = r.market_price ? D.parse(r.market_price) : null;
     const marketValue = price ? D.div(D.mul(face, price), D.parse('100')) : null;
-    const coupon = r.coupon_rate ? D.parse(r.coupon_rate) : D.ZERO;
-    const annualIncome = D.mul(face, coupon);
+    const annualIncome = r.coupon_rate === null || r.coupon_rate === '' ? null : D.mul(face, D.parse(r.coupon_rate));
     const years = r.maturity_date ? yearsBetween(on, r.maturity_date) : null;
     const ytmNum =
       price && years !== null && r.coupon_rate
@@ -435,11 +435,66 @@ export function bondViews(db: DB, asOf?: string): BondView[] {
       unrealised: marketValue ? marketValue - cost : null,
       couponsReceived: D.fromMinor(r.coupons_minor),
       annualIncome,
-      currentYield: marketValue && marketValue !== 0n ? D.div(annualIncome, marketValue) : null,
+      currentYield: annualIncome !== null && marketValue && marketValue !== 0n ? D.div(annualIncome, marketValue) : null,
       ytm: ytmNum === null ? null : D.parse(ytmNum.toFixed(6)),
       yearsToMaturity: years,
     };
   });
+}
+
+export interface BondTotals {
+  cost: D.Dec;
+  /** Market value, a bond without a price counted at cost (`priced` says how many had one). */
+  mv: D.Dec;
+  /** mv - cost: carries the same at-cost fallback. */
+  unrealised: D.Dec;
+  /** Annual coupons of the bonds whose rate is known (`withCoupon` says how many). */
+  income: D.Dec;
+  coupons: D.Dec;
+  bonds: number;
+  priced: number;
+  withCoupon: number;
+}
+
+/** What a bond's terms still lack, as BondTerms field names: the page's 待補 list and the MCP tool's `missing`. */
+export function bondMissing(b: BondView): Array<'maturity_date' | 'market_price' | 'coupon_rate'> {
+  const out: Array<'maturity_date' | 'market_price' | 'coupon_rate'> = [];
+  if (!b.maturity_date) out.push('maturity_date');
+  if (!b.market_price) out.push('market_price');
+  if (b.annualIncome === null) out.push('coupon_rate');
+  return out;
+}
+
+/** Every bond-class account, open first. */
+export function bondAccounts(db: DB): Array<{ id: number; name: string; currency: string }> {
+  return db
+    .prepare("SELECT id, name, currency FROM accounts WHERE asset_class = 'bond' ORDER BY is_closed, name")
+    .all() as Array<{ id: number; name: string; currency: string }>;
+}
+
+/** Bond accounts with no terms yet: absent from bondViews, so every caller must say they are missing. */
+export function bondAccountsWithoutTerms(db: DB): Array<{ id: number; name: string; currency: string }> {
+  return bondAccounts(db).filter((a) => !bondTerms(db, a.id));
+}
+
+/** The 債券 page's 合計 card, per currency: one rule for the page and the MCP `bonds` tool. */
+export function bondTotals(bs: BondView[]): Map<string, BondTotals> {
+  const byCur = new Map<string, BondTotals>();
+  for (const b of bs) {
+    const e = byCur.get(b.currency) ?? { cost: D.ZERO, mv: D.ZERO, unrealised: D.ZERO, income: D.ZERO, coupons: D.ZERO, bonds: 0, priced: 0, withCoupon: 0 };
+    e.cost += b.cost;
+    e.mv += b.marketValue ?? b.cost;
+    e.unrealised = e.mv - e.cost;
+    if (b.annualIncome !== null) {
+      e.income += b.annualIncome;
+      e.withCoupon++;
+    }
+    e.coupons += b.couponsReceived;
+    e.bonds++;
+    if (b.marketValue !== null) e.priced++;
+    byCur.set(b.currency, e);
+  }
+  return byCur;
 }
 
 /**

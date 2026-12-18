@@ -26,7 +26,7 @@ import {
   type LoanInput,
 } from '../loans.js';
 import { listBills } from '../recurring.js';
-import { bondTerms, bondViews, COUPON_FREQUENCIES, deleteBondTerms, loadBondSeed, saveBondTerms } from '../bonds.js';
+import { bondAccounts, bondAccountsWithoutTerms, bondTerms, bondViews, COUPON_FREQUENCIES, deleteBondTerms, loadBondSeed, saveBondTerms } from '../bonds.js';
 import { checkPension, deletePensionStatement, loadPensionSeed, pensionStatements, pensionValues, savePensionStatement } from '../pension.js';
 import { deletePolicyMark, loadInsuranceSeed, policyPerformance, policyValuations, savePolicyMark } from '../insurance.js';
 import {
@@ -717,15 +717,9 @@ ${
 
 // ------------------------------------------------------------------ bonds
 
-function bondAccounts(db: DB): Array<{ id: number; name: string; currency: string }> {
-  return db
-    .prepare("SELECT id, name, currency FROM accounts WHERE asset_class = 'bond' ORDER BY is_closed, name")
-    .all() as Array<{ id: number; name: string; currency: string }>;
-}
-
 /** Bond accounts with no terms yet, for the bonds page and its empty state. */
 export function bondsWithoutTerms(db: DB): string {
-  const missing = bondAccounts(db).filter((a) => !bondTerms(db, a.id));
+  const missing = bondAccountsWithoutTerms(db);
   const any = bondAccounts(db).length;
   if (!any)
     return `<section class="card"><p class="empty">${t('還沒有債券帳戶。')}</p>
@@ -764,7 +758,7 @@ ${
     ? hero([
         tile(t('面額'), money(view.face, a.currency)),
         tile(t('市值'), view.marketValue ? money(view.marketValue, a.currency) : '—'),
-        tile(t('年票息'), money(view.annualIncome, a.currency)),
+        tile(t('年票息'), view.annualIncome === null ? '—' : money(view.annualIncome, a.currency)),
         tile('YTM', view.ytm ? `${D.toString(D.mul(view.ytm, D.parse('100')), 2)}%` : '—'),
       ])
     : ''
@@ -843,6 +837,8 @@ const NOTE_STATUS = (): Record<string, string> => ({
   danger: `<span class="pos">${t('接近轉換價')}</span>`,
   breached: `<span class="pos"><b>${t('已低於轉換價')}</b></span>`,
   unpriced: `<span class="dim">${t('缺期初價或報價')}</span>`,
+  no_conversion_level: `<span class="dim">${t('缺轉換價')}</span>`,
+  no_underlyings: `<span class="dim">${t('缺連結標的')}</span>`,
 });
 
 /** What the engine makes of the stored terms: the same figures /structured shows. */

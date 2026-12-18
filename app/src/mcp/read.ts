@@ -22,13 +22,19 @@ import { baseCurrency } from '../base-currency.js';
 import { lastChange } from '../web/change.js';
 import { holdingDetails } from '../performance.js';
 import { buildReport } from '../report.js';
-import { forecastByMonth, incomeForecast, incomeReceived, sumBase, unconvertedCurrencies } from '../income.js';
+import { bondCouponForecast, forecastByMonth, incomeForecast, incomeReceived, sumBase, unconvertedCurrencies } from '../income.js';
 import { duePosts } from '../recurring.js';
 import { forecastGaps, shortfalls } from '../actions.js';
 import { ledgerHealth as computeHealth } from '../health.js';
 import { checkAssertions, type AssertionCheck } from '../assertions.js';
 import { needSummary } from '../sources.js';
 import { categoryUsage } from '../entry.js';
+import { structuredRisk } from '../risk.js';
+import { periodCoupon } from '../structured.js';
+import { accrual, accrualCoupon } from '../rates.js';
+import { bondAccountsWithoutTerms, bondMissing, bondTotals, bondViews } from '../bonds.js';
+import { computeAllocation, fxSensitivity } from '../allocation.js';
+import { sourceEnabled } from '../sources.js';
 
 /** A bad argument or a refused request: reported to the agent, not a server fault. */
 export class InputError extends Error {
@@ -636,5 +642,293 @@ export function listPayees(db: DB, args: { query?: string; limit?: number }): To
   return {
     summary: `${rows.length} payee(s), most used first. A payee name not in this list is created when an entry using it is confirmed.`,
     data: { payees: rows },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Investments: the 結構型商品, 債券 and 資產配置 pages' own figures. Each value
+// below is a field of the engine result the page renders; this only formats it.
+
+/** A ratio or rate as a decimal-string fraction ("0.056250" = 5.625%). */
+const frac = (d: D.Dec | null): string | null => (d === null ? null : D.toString(d, 6));
+const pctText = (d: D.Dec, dp = 1): string => `${D.toString(D.mul(d, D.parse('100')), dp)}%`;
+
+export function structuredNotes(db: DB): ToolResult {
+  const BASE = baseCurrency(db);
+  const r = structuredRisk(db);
+  const names = new Map(
+    (db.prepare('SELECT id, name FROM accounts').all() as Array<{ id: number; name: string }>).map((a) => [a.id, a.name]),
+  );
+  const notes = r.notes.map((n) => {
+    const p = n.product;
+    return {
+      code: p.code,
+      name: p.name,
+      kind: p.kind,
+      account: { id: p.account_id, name: names.get(p.account_id) ?? null },
+      issuer: p.issuer,
+      currency: p.currency,
+      principal: amt(n.principal),
+      principal_base: n.principalBase === null ? null : amt(n.principalBase),
+      coupon_rate: p.coupon_rate,
+      coupon_frequency: p.coupon_frequency,
+      knockout_level: p.knockout_level,
+      conversion_level: p.conversion_level,
+      observation_start: p.observation_start,
+      maturity_date: p.maturity_date,
+      status: n.status,
+      worst_underlying: n.worst?.symbol ?? null,
+      buffer_to_conversion: frac(n.bufferToConversion),
+      below_conversion: frac(n.belowConversion),
+      next_coupon: n.nextCoupon ? { date: n.nextCoupon.date, amount: amt(n.nextCoupon.amount), currency: p.currency } : null,
+      underlyings: n.underlyings.map((u, i) => ({
+        name: u.name,
+        symbol: u.symbol,
+        priced: !n.unpricedLegs.includes(u.symbol),
+        initial_price: u.initialPrice === null ? null : qty(u.initialPrice),
+        last_price: u.lastPrice === null ? null : qty(u.lastPrice),
+        last_date: u.lastDate,
+        vs_initial: frac(u.ratio),
+        buffer_to_conversion: frac(n.buffers[i] ?? null),
+        to_knockout: frac(u.toKo),
+        knocked_out: u.locked,
+        knocked_out_on: u.lockedOn,
+      })),
+    };
+  });
+  const missingFixings: string[] = [];
+  const rangeAccruals = r.rangeAccruals.map((x) => {
+    const p = x.product;
+    const cap = periodCoupon(p);
+    const a =
+      p.kind === 'range_accrual' && p.accrual_strike && p.first_coupon_date && p.coupon_frequency && cap
+        ? accrual(db, { series: p.accrual_series ?? undefined, strike: p.accrual_strike, firstCoupon: p.first_coupon_date, frequency: p.coupon_frequency })
+        : null;
+    const c = a && cap ? accrualCoupon(cap, a) : null;
+    if (p.kind === 'range_accrual' && (!c || c.missingFixings > 0)) missingFixings.push(p.code);
+    return {
+      code: p.code,
+      name: p.name,
+      kind: p.kind,
+      account: { id: p.account_id, name: names.get(p.account_id) ?? null },
+      currency: p.currency,
+      principal: amt(x.principal),
+      principal_base: x.principalBase === null ? null : amt(x.principalBase),
+      principal_protected: p.principal_protected === 1,
+      coupon_rate: p.coupon_rate,
+      coupon_condition: p.coupon_condition,
+      next_coupon_date: x.nextCoupon,
+      maturity_date: p.maturity_date,
+      current_period:
+        a && c && cap
+          ? {
+              start: a.periodStart,
+              end: a.periodEnd,
+              total_days: a.totalDays,
+              accruing_days: a.accruingDays,
+              non_accruing_days: a.nonAccruingDays,
+              estimated_days: a.estimatedDays,
+              elapsed_days_without_fixing: a.unknownDays,
+              future_days: a.futureDays,
+              strike: frac(a.strike),
+              latest_fixing: a.latest ? { date: a.latest.date, rate: D.toString(a.latest.rate, 6), estimated: a.latest.estimated } : null,
+              coupon_cap: amt(cap),
+              coupon_min: amt(c.min),
+              coupon_max: amt(c.max),
+              coupon_likely: c.likely === null ? null : amt(c.likely),
+              coupon_likely_basis:
+                c.likely === null
+                  ? 'unavailable: no day of this period has a fixing yet, so only the range min..max is known'
+                  : `the cap scaled by the share of the ${a.accruingDays + a.nonAccruingDays} resolved days that accrued`,
+            }
+          : null,
+    };
+  });
+  const partlyPriced = r.notes.filter((n) => n.unpricedLegs.length > 0).map((n) => n.product.code);
+  const noConversion = r.notes.filter((n) => n.underlyings.length && !n.product.conversion_level).map((n) => n.product.code);
+  const noUnderlyings = r.notes.filter((n) => n.status === 'no_underlyings').map((n) => ({ account_id: n.product.account_id, code: n.product.code }));
+  const partialExposure = r.exposure.filter((e) => e.linkedUnconverted.length > 0 || e.directUnknown).map((e) => e.symbol);
+  const incomplete = r.unconverted.length > 0 || partlyPriced.length > 0 || noConversion.length > 0 || noUnderlyings.length > 0 || r.stressExcluded.length > 0 || missingFixings.length > 0 || partialExposure.length > 0;
+  // The closest note to conversion, among those whose every underlying has a price.
+  const nearest = r.notes
+    .filter((n) => n.unpricedLegs.length === 0 && n.bufferToConversion !== null)
+    .reduce<(typeof r.notes)[number] | null>((a, b) => (a === null || b.bufferToConversion! < a.bufferToConversion! ? b : a), null);
+  const nearestText = !nearest
+    ? ''
+    : nearest.belowConversion !== null
+      ? ` ${nearest.product.code}: worst name ${nearest.worst?.symbol} is ${pctText(nearest.belowConversion)} below its conversion price (breached).`
+      : nearest.bufferToConversion! === D.ZERO
+        ? ` ${nearest.product.code}: worst name ${nearest.worst?.symbol} is at its conversion price.`
+        : ` Closest to conversion: ${nearest.product.code}, worst name ${nearest.worst?.symbol} can fall ${pctText(nearest.bufferToConversion!)} before reaching its conversion price (status ${nearest.status}).`;
+  return {
+    summary:
+      `${notes.length} FCN(s) and ${rangeAccruals.length} range-accrual/other note(s) outstanding, principal ${fmt(r.totalPrincipalBase)} ${BASE}.` +
+      nearestText +
+      (r.unconverted.length ? ` INCOMPLETE: no FX rate for ${r.unconverted.join(', ')}; those notes and holdings are left out of every ${BASE} figure.` : '') +
+      (partlyPriced.length ? ` INCOMPLETE: ${partlyPriced.join(', ')} have underlyings without a price: their risk is unknown, not safe.` : '') +
+      (noUnderlyings.length ? ` INCOMPLETE: ${noUnderlyings.map((n) => n.code).join(', ')} list no underlyings in their terms: no worst name, no buffer and no stress loss.` : '') +
+      (noConversion.length ? ` INCOMPLETE: ${noConversion.join(', ')} have no conversion level in their terms: no buffer and no stress loss.` : '') +
+      (missingFixings.length ? ` INCOMPLETE: ${missingFixings.join(', ')} lack reference-rate fixings for elapsed days; the coupon range is wide until they arrive.` : '') +
+      (partialExposure.length ? ` Exposure to ${partialExposure.join(', ')} is partial (a note without an FX rate, or held shares without a price).` : ''),
+    data: {
+      base_currency: BASE,
+      incomplete,
+      unconverted: r.unconverted,
+      partly_priced_notes: partlyPriced,
+      notes_without_conversion_level: noConversion,
+      notes_without_underlyings: noUnderlyings,
+      range_accruals_missing_fixings: missingFixings,
+      total_principal_base: amt(r.totalPrincipalBase),
+      fcns: notes,
+      range_accruals: rangeAccruals,
+      stress_test_excluded: r.stressExcluded,
+      stress_test: r.stress.map((s) => ({ shock: D.toString(D.parse(String(s.shock)), 2), breached: s.breached, loss_base: amt(s.lossBase) })),
+      stress_test_note:
+        'Every underlying falls by `shock` from today at once; loss_base is the delivery-day loss of the notes whose worst name would end below its conversion price (principal x (1 - ratio / conversion level)), in the base currency. Notes in stress_test_excluded (an unpriced underlying, no FX rate or no conversion level) are in no row. An early knock-out removes that risk.',
+      underlying_exposure: r.exposure.map((e) => ({
+        symbol: e.symbol,
+        name: e.name,
+        direct_base: e.directUnknown ? null : amt(e.directBase),
+        direct_base_known_part: amt(e.directBase),
+        linked_base: amt(e.linkedBase),
+        linked_notes_without_rate: e.linkedUnconverted,
+        total_base: e.directUnknown || e.linkedUnconverted.length ? null : amt(e.totalBase),
+        total_base_known_part: amt(e.totalBase),
+        notes: e.notes,
+      })),
+      underlying_exposure_note:
+        'Worst-of notes: each note counts in full for every name it references, so these totals answer "how much is touched if this one stock falls" and must not be added up. direct_base is null when shares are held but have no price or rate; total_base is null when any part is unknown (the *_known_part fields are floors).',
+    },
+  };
+}
+
+export function bonds(db: DB): ToolResult {
+  const BASE = baseCurrency(db);
+  const bs = bondViews(db);
+  const publicOn = sourceEnabled('public');
+  const schedule = bondCouponForecast(incomeForecast(db, 12));
+  const withoutTerms = bondAccountsWithoutTerms(db);
+  const out = bs.map((b) => {
+    const coupons = schedule.get(b.account_id);
+    const missing = bondMissing(b);
+    return {
+      account: { id: b.account_id, name: b.account },
+      issuer: b.issuer,
+      identifier: b.identifier,
+      currency: b.currency,
+      face: amt(b.face),
+      cost: amt(b.cost),
+      coupon_rate: b.coupon_rate,
+      coupon_frequency: b.coupon_frequency,
+      coupon_stepped: !!b.coupon_stepped,
+      maturity_date: b.maturity_date,
+      years_to_maturity: b.yearsToMaturity === null ? null : b.yearsToMaturity.toFixed(2),
+      market_price: b.market_price,
+      market_price_date: b.market_price_date,
+      price_source_disabled: !!b.quote_url && !publicOn,
+      market_value: b.marketValue === null ? null : amt(b.marketValue),
+      unrealised: b.unrealised === null ? null : amt(b.unrealised),
+      current_yield: frac(b.currentYield),
+      ytm: frac(b.ytm),
+      annual_coupon: b.annualIncome === null ? null : amt(b.annualIncome),
+      coupons_received: amt(b.couponsReceived),
+      // Unknown without a coupon rate: the forecast leaves such a bond out, which is not "pays nothing".
+      next_12m_coupons:
+        b.annualIncome === null
+          ? null
+          : {
+              total: amt(coupons?.total ?? D.ZERO),
+              payments: (coupons?.payments ?? []).map((e) => ({ date: e.date, amount: amt(e.amount), basis: e.basis, step_up: !!e.stepUp })),
+              schedule_known: !!b.maturity_date || !!coupons,
+            },
+      missing,
+      terms_source: b.source,
+    };
+  });
+  const totals = [...bondTotals(bs)].map(([currency, e]) => ({
+    currency,
+    bonds: e.bonds,
+    priced: e.priced,
+    with_coupon_rate: e.withCoupon,
+    cost: amt(e.cost),
+    market_value: amt(e.mv),
+    unrealised: amt(e.unrealised),
+    annual_coupon: amt(e.income),
+    coupons_received: amt(e.coupons),
+  }));
+  const incompleteBonds = out.filter((b) => b.missing.length > 0).map((b) => b.account.name);
+  const incomplete = incompleteBonds.length > 0 || withoutTerms.length > 0;
+  return {
+    summary:
+      `${out.length} bond(s) with terms.` +
+      totals.map((t) => ` ${t.currency}: cost ${t.cost}, market value ${t.market_value}, annual coupon ${t.annual_coupon}.`).join('') +
+      (withoutTerms.length ? ` INCOMPLETE: ${withoutTerms.length} bond account(s) have no terms yet (${withoutTerms.map((a) => a.name).join(', ')}) and are not in any figure.` : '') +
+      (incompleteBonds.length ? ` INCOMPLETE: ${incompleteBonds.join(', ')} lack terms (see missing): an unknown coupon rate is null, not zero, and an unpriced bond counts at cost in the totals.` : ''),
+    data: {
+      base_currency: BASE,
+      incomplete,
+      accounts_without_terms: withoutTerms.map((a) => ({ id: a.id, name: a.name, currency: a.currency })),
+      bonds: out,
+      totals_by_currency: totals,
+      totals_note: 'market_value and unrealised per currency count a bond with no market price at its cost, as the bonds page does (`priced` says how many had a price); annual_coupon sums only the bonds whose coupon rate is known (`with_coupon_rate`).',
+    },
+  };
+}
+
+export function allocation(db: DB, args: { top?: number }): ToolResult {
+  const BASE = baseCurrency(db);
+  const a = computeAllocation(db);
+  const fxs = fxSensitivity(a, BASE);
+  const top = Math.min(Math.max(1, Math.floor(args.top ?? 20)), 200);
+  const c = a.concentration;
+  const incomplete = a.unconverted.length > 0 || a.unpriced.length > 0;
+  return {
+    summary:
+      `Allocation on ${a.asOf}: assets ${fmt(a.assets)} ${BASE}, net worth ${fmt(a.netWorth)} ${BASE}. ` +
+      `Foreign-currency net exposure ${fmt(fxs.foreignNet)} ${BASE}` +
+      (fxs.shareOfNetWorth !== null ? ` (${pctText(fxs.shareOfNetWorth)} of net worth)` : '') +
+      `; a ${BASE} rise of ${fxs.drops.map((d) => pctText(D.parse(d.rise), 0)).join(' / ')} lowers net worth by ${fxs.drops.map((d) => fmt(d.loss)).join(' / ')} ${BASE}.` +
+      (a.unconverted.length ? ` INCOMPLETE: no FX rate for ${a.unconverted.join(', ')}; those positions are left out of every figure and share.` : '') +
+      (a.unpriced.length ? ` INCOMPLETE: ${a.unpriced.length} holding(s) have no price (${a.unpriced.map((u) => u.security).join(', ')}) and are left out of every figure and share.` : ''),
+    data: {
+      as_of: a.asOf,
+      base_currency: BASE,
+      incomplete,
+      unconverted: a.unconverted,
+      unpriced: a.unpriced.map((u) => ({ security: u.security, security_id: u.securityId, account: { id: u.accountId, name: u.account }, quantity: qty(u.quantity), currency: u.currency })),
+      assets: amt(a.assets),
+      net_worth: amt(a.netWorth),
+      by_class: a.byClass.map((x) => ({ key: x.key, label: x.label, amount: amt(x.base), share_of_assets: frac(x.share) })),
+      by_market: a.byMarket.map((x) => ({ key: x.key, label: x.label, amount: amt(x.base), share: frac(x.share) })),
+      market_total: amt(a.marketTotal),
+      by_currency: a.byCurrency.map((x) => {
+        const noRate = x.currency !== BASE && !x.rateSource;
+        return {
+          currency: x.currency,
+          native_assets: amt(x.nativeAssets),
+          native_liabilities: amt(x.nativeLiabilities),
+          native_net: amt(x.nativeNet),
+          rate: x.currency === BASE ? '1' : noRate ? null : qty(x.rate),
+          rate_date: noRate ? null : x.rateDate || null,
+          rate_source: noRate ? null : x.rateSource || null,
+          assets: noRate ? null : amt(x.assets),
+          liabilities: noRate ? null : amt(x.liabilities),
+          net: noRate ? null : amt(x.net),
+          share_of_assets: noRate ? null : frac(x.shareOfAssets),
+          share_of_net_worth: noRate ? null : frac(x.shareOfNetWorth),
+        };
+      }),
+      fx_sensitivity: {
+        foreign_net: amt(fxs.foreignNet),
+        share_of_net_worth: frac(fxs.shareOfNetWorth),
+        base_currency_rises: fxs.drops.map((d) => ({ rise: d.rise, net_worth_change: amt(-d.loss) })),
+        note: `Net worth held outside ${BASE} (liabilities netted) times the rise, as the allocation page states it; a rise of ${BASE} against every other currency at once. A negative change is a fall.`,
+      },
+      top_positions: a.exposures.slice(0, top).map((e) => ({ label: e.label, detail: e.detail ?? null, amount: amt(e.base), share_of_assets: frac(e.share) })),
+      positions: a.exposures.length,
+      concentration: a.exposures.length
+        ? { top1: frac(c.top1), top5: frac(c.top5), top10: frac(c.top10), hhi: frac(c.hhi), effective_positions: D.toString(c.effectiveN, 2) }
+        : null,
+    },
   };
 }

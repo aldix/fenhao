@@ -331,5 +331,7 @@
   "每月": "Monthly",
   "FCN（固定配息、本金看標的）": "FCN (fixed coupon, principal tied to the underlyings)",
   "區間計息（保本、配息看利率天數）": "Range accrual (principal protected, coupon depends on days in range)",
-  "其他（只記條款，不做風險計算）": "Other (terms only, no risk calculation)"
+  "其他（只記條款，不做風險計算）": "Other (terms only, no risk calculation)",
+  "缺轉換價": "No conversion level",
+  "缺連結標的": "No underlyings"
 }

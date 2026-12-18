@@ -33,7 +33,7 @@ import { shortfalls, type Shortfall } from '../actions.js';
 import { cashBalances, fxTable, latestPrices, netWorthFrom, shareCounts } from '../networth.js';
 import { baseCurrency } from '../base-currency.js';
 import { propertyValues, valuations } from '../property.js';
-import { accrual } from '../rates.js';
+import { accrual, accrualCoupon } from '../rates.js';
 import { allStructured, periodCoupon, underlyings } from '../structured.js';
 import { nextCouponDate } from '../risk.js';
 import { holdingDetails, positionDistributions, positionPerformance } from '../performance.js';
@@ -1557,12 +1557,12 @@ export function accountPage(db: DB, q: URLSearchParams): string {
               `<div class="hero" style="margin-bottom:14px">
                  <div><div class="tile-label">${t('本期區間')}</div><div class="tile-num" style="font-size:15px">${esc(a.periodStart)} → ${esc(a.periodEnd)}<span class="hero-cur">${tn('{n} 天', a.totalDays)}</span></div></div>
                  <div><div class="tile-label">${t('已計息天數')}</div><div class="tile-num pos">${a.accruingDays}<span class="hero-cur">/ ${a.totalDays}</span></div></div>
-                 <div><div class="tile-label">${t('本期配息預估')}</div><div class="tile-num">${money(D.mul(cap, a.minFraction), 0)}–${money(D.mul(cap, a.maxFraction), 0)}<span class="hero-cur">${esc(sp.currency)}</span></div></div>
+                 <div><div class="tile-label">${t('本期配息預估')}</div><div class="tile-num">${money(accrualCoupon(cap, a).min, 0)}–${money(accrualCoupon(cap, a).max, 0)}<span class="hero-cur">${esc(sp.currency)}</span></div></div>
                  <div><div class="tile-label">${t('上限')}</div><div class="tile-num dim">${money(cap, 2)}<span class="hero-cur">${esc(sp.currency)}</span></div></div>
                </div>` +
-              `<div class="acc-bar">${bar(t('計息'), a.accruingDays, 'acc-in')}${bar(t('停息'), a.observedDays + a.estimatedDays - a.accruingDays, 'acc-out')}${bar(t('無資料'), a.unknownDays, 'acc-unk')}${bar(t('尚未到來'), a.futureDays, 'acc-fut')}</div>` +
+              `<div class="acc-bar">${bar(t('計息'), a.accruingDays, 'acc-in')}${bar(t('停息'), a.nonAccruingDays, 'acc-out')}${bar(t('無資料'), a.unknownDays, 'acc-unk')}${bar(t('尚未到來'), a.futureDays, 'acc-fut')}</div>` +
               `<div class="acc-key"><span><i class="acc-in"></i>${t('計息 {n}', { n: a.accruingDays })}</span>` +
-              `<span><i class="acc-out"></i>${t('停息 {n}', { n: a.observedDays + a.estimatedDays - a.accruingDays })}</span>` +
+              `<span><i class="acc-out"></i>${t('停息 {n}', { n: a.nonAccruingDays })}</span>` +
               (a.unknownDays ? `<span><i class="acc-unk"></i>${t('無資料 {n}', { n: a.unknownDays })}</span>` : '') +
               `<span><i class="acc-fut"></i>${t('尚未到來 {n}', { n: a.futureDays })}</span></div>` +
               table(

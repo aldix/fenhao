@@ -43,6 +43,8 @@ const STATUS = (): Record<NoteRisk['status'], string> => ({
   danger: `<span class="pos">${t('接近轉換價')}</span>`,
   breached: `<span class="pos"><b>${t('已低於轉換價')}</b></span>`,
   unpriced: `<span class="dim">${t('缺期初價')}</span>`,
+  no_conversion_level: `<span class="dim">${t('缺轉換價')}</span>`,
+  no_underlyings: `<span class="dim">${t('缺連結標的')}</span>`,
 });
 
 export function structuredPage(db: DB, q?: URLSearchParams): string {
@@ -80,10 +82,9 @@ export function structuredPage(db: DB, q?: URLSearchParams): string {
         tile(t('到期'), esc(p.maturity_date ?? '—')) +
         tile(t('狀態'), STATUS()[n.status]) +
         `</div>`;
-      const rows = n.underlyings.map((u) => {
+      const rows = n.underlyings.map((u, i) => {
         const isWorst = n.worst?.symbol === u.symbol;
-        const buf =
-          u.ratio && p.conversion_level ? D.parse('1') - D.div(D.parse(p.conversion_level), u.ratio) : null;
+        const buf = n.buffers[i] ?? null;
         return [
           `${isWorst ? '<b>' : ''}${esc(u.name)} <span class="dim tiny">${esc(u.symbol)}</span>${isWorst ? `</b> <span class="tiny warnish">${t('最差')}</span>` : ''}`,
           u.initialPrice ? money(u.initialPrice, 2) : '<span class="dim">—</span>',
@@ -132,7 +133,10 @@ export function structuredPage(db: DB, q?: URLSearchParams): string {
       ['', '', 'r'],
     ) +
       note(
-        t('<div>假設最差標的在到期日收在這個價位、以實物交割收到股票：損失 = 本金 × (1 − 最終價/期初價 ÷ 轉換比例)。這是交割當天的市值損失，之後股價可能回升。期間內提前出場就沒有這個風險。</div>'),
+        t('<div>假設最差標的在到期日收在這個價位、以實物交割收到股票：損失 = 本金 × (1 − 最終價/期初價 ÷ 轉換比例)。這是交割當天的市值損失，之後股價可能回升。期間內提前出場就沒有這個風險。</div>') +
+          (r.stressExcluded.length
+            ? t('<div><b>不完整</b>：{notes} 沒有計入壓力測試（缺連結標的、標的價格、匯率或轉換價）。</div>', { notes: r.stressExcluded.map((x) => esc(x.code)).join(listSep()) })
+            : ''),
       ),
   );
 
@@ -144,7 +148,7 @@ export function structuredPage(db: DB, q?: URLSearchParams): string {
         `${esc(e.name)} <span class="dim tiny">${esc(e.symbol)}</span>`,
         e.directBase === D.ZERO ? '<span class="dim">—</span>' : money(e.directBase),
         money(e.linkedBase),
-        `<b>${money(e.directBase + e.linkedBase)}</b>`,
+        `<b>${money(e.totalBase)}</b>`,
         e.notes.map(esc).join(listSep()),
       ]),
       ['', 'r', 'r', 'r', ''],

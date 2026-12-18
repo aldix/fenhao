@@ -354,6 +354,8 @@ export interface Accrual {
   observedDays: number;
   estimatedDays: number;
   accruingDays: number;
+  /** Resolved days (observed or estimated) on which the rate was above the strike. */
+  nonAccruingDays: number;
   /** Days already elapsed for which no rate is available at all. */
   unknownDays: number;
   /** Days not yet elapsed. */
@@ -394,6 +396,31 @@ export function couponPeriod(firstCoupon: string, frequency: number, today: stri
   let k = 0;
   while (addMonths(firstCoupon, step * k) <= today) k++;
   return { start: addMonths(firstCoupon, step * (k - 1)), end: addMonths(firstCoupon, step * k) };
+}
+
+/** A range accrual's coupon this period: floor (resolved days only), ceiling (every unresolved day accrues), and the measured hit rate. */
+export interface AccrualCoupon {
+  min: D.Dec;
+  max: D.Dec;
+  /**
+   * The cap scaled by the share of resolved days that accrued; null when no
+   * day of the period is resolved yet -- there is no hit rate to scale by,
+   * and the ceiling is not an estimate.
+   */
+  likely: D.Dec | null;
+  /** Elapsed days of the period with no fixing to carry: the range is wider than it needs to be until the rates arrive. */
+  missingFixings: number;
+}
+
+/** The coupon range for `cap` (the full period coupon) given an accrual. The 區間計息 page, the income forecast and the MCP tool all read it here. */
+export function accrualCoupon(cap: D.Dec, a: Accrual): AccrualCoupon {
+  const resolved = a.observedDays + a.estimatedDays;
+  return {
+    min: D.mul(cap, a.minFraction),
+    max: D.mul(cap, a.maxFraction),
+    likely: resolved ? D.mul(cap, a.likelyFraction) : null,
+    missingFixings: a.unknownDays,
+  };
 }
 
 /**
@@ -473,6 +500,7 @@ export function accrual(
     observedDays,
     estimatedDays,
     accruingDays,
+    nonAccruingDays: observedDays + estimatedDays - accruingDays,
     unknownDays,
     futureDays,
     minFraction,

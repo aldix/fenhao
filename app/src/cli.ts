@@ -11,7 +11,7 @@ import { computeAllocation, type Exposure } from './allocation.js';
 import { backup, compressSnapshot } from './backup.js';
 import { checkAssertions } from './assertions.js';
 import { baselineInfo, checkBaseline, cutBaseline } from './baseline.js';
-import { bondViews, checkCoupons } from './bonds.js';
+import { bondTotals, bondViews, checkCoupons } from './bonds.js';
 import { forecastByMonth, incomeForecast, incomeHistory, sumBase, unconvertedCurrencies } from './income.js';
 import { checkPolicyFunds } from './manual-prices.js';
 import { checkPension } from './pension.js';
@@ -506,15 +506,7 @@ async function main(): Promise<void> {
             `${(b.unrealised ? D.format(b.unrealised, 0) : '—').padStart(11)}${p4(b.ytm).padStart(8)}  ${b.currency}`,
         );
       }
-      const byCur = new Map<string, { cost: D.Dec; mv: D.Dec; income: D.Dec; coupons: D.Dec }>();
-      for (const b of bs) {
-        const e = byCur.get(b.currency) ?? { cost: D.ZERO, mv: D.ZERO, income: D.ZERO, coupons: D.ZERO };
-        e.cost += b.cost;
-        e.mv += b.marketValue ?? b.cost;
-        e.income += b.annualIncome;
-        e.coupons += b.couponsReceived;
-        byCur.set(b.currency, e);
-      }
+      const byCur = bondTotals(bs);
       console.log('\n' + t('合計') + '\n');
       for (const [cur, e] of byCur) {
         console.log(

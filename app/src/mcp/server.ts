@@ -21,6 +21,8 @@ export const SERVER_VERSION = '0.1.0';
 
 export const INSTRUCTIONS = `Fenhao (分毫) is the user's personal ledger: accounts, transactions, investments, net worth.
 
+Investments: structured_notes, bonds and allocation return the figures the corresponding pages show. Fenhao computes figures; it does not give investment advice. If you suggest what to do, say that it is your own judgement based on these figures.
+
 Reading: every amount is a decimal string with its currency; never do arithmetic in floating point on them. When a result says "incomplete", "unconverted" or "unpriced", say so to the user instead of presenting the figure as complete -- a missing FX rate or price is not zero. Signs are as stored: expense negative, income positive, a transfer positive and leaving its account.
 
 Writing (only when write tools are available) is two-phase and nothing is written until the user approves:
@@ -136,6 +138,27 @@ export function buildServer(ctx: McpContext): McpServer {
   tool('ledger_health', 'Health of the ledger, the same checks as the 帳本健康度 page: balance-baseline check (did history change), the user\'s balance assertions (does the ledger agree with bank statements), unmapped category roles, unconverted currencies, unpriced or stale positions, disabled quote sources, stale FX, possible duplicates, uncategorised entries, overdue recurring bills.', {}, false, (db) => R.ledgerHealth(db));
   tool('list_assertions', 'Balance assertions: statement balances the user recorded (account, date, balance) with the ledger balance on that date and the difference. Optionally for one account.', { account: accountRef.optional() }, false, (db, a) => R.listAssertions(db, a));
   tool('list_categories', 'Categories with full names and usage. Entries must use an existing full name.', { query: z.string().optional(), include_hidden: z.boolean().optional() }, false, (db, a) => R.listCategories(db, a));
+  tool(
+    'structured_notes',
+    'Structured notes, the same figures as the 結構型商品 page: for each outstanding FCN the principal, coupon, knock-out and conversion levels, status (safe/watch/danger/breached, or unpriced/no_conversion_level/no_underlyings when the risk cannot be measured), the worst underlying and how far it can still fall before the conversion price (buffer_to_conversion, a fraction; below_conversion is the discount to that price once breached), each underlying against its initial price, and the next coupon; for range accruals the current period\'s accruing days and the coupon estimate (min/max/likely); a stress test with every underlying falling together (notes with an unpriced underlying sit out, listed in stress_test_excluded); and the combined exposure to each underlying (direct shares plus linked notes). Ratios are decimal-string fractions ("0.056250" = 5.625%). Unpriced underlyings, missing FX rates and missing rate fixings set incomplete; an unknown figure is null, never zero.',
+    {},
+    false,
+    (db) => R.structuredNotes(db),
+  );
+  tool(
+    'bonds',
+    'Bonds, the same figures as the 債券 page: face, cost, coupon, maturity, market price and value, unrealised gain, current yield and YTM (fractions), coupons received, the coupons expected over the next 12 months (contracted or projected), what is missing (maturity, price, coupon rate; an unknown coupon is null, not zero), bond accounts with no terms yet, and totals per currency.',
+    {},
+    false,
+    (db) => R.bonds(db),
+  );
+  tool(
+    'allocation',
+    'Asset allocation, the same figures as the 資產配置 page: by asset class, by market (listed securities only), currency exposure in native and base amounts with liabilities netted, how much net worth falls if the base currency rises 5/10/20%, the largest positions and concentration (top 1/5/10 share, HHI, effective number of positions). Holdings without a price and currencies without a rate are listed and left out of every figure, and set incomplete.',
+    { top: z.number().int().min(1).max(200).optional().describe('How many of the largest positions to list (default 20)') },
+    false,
+    (db, a) => R.allocation(db, a),
+  );
   tool('list_payees', 'Payees, most used first.', { query: z.string().optional(), limit: z.number().int().min(1).max(500).optional() }, false, (db, a) => R.listPayees(db, a));
 
   if (p.canWrite) {
@@ -276,6 +299,26 @@ export function buildServer(ctx: McpContext): McpServer {
               'Give me a short review of my finances this month using Fenhao: net_worth, spending_by_category (this month), ' +
               'recurring_due (14 days), cash_forecast and ledger_health. Quote amounts exactly as returned (decimal strings with currency), ' +
               'and say clearly if any figure is marked incomplete, unconverted or unpriced. Do not write anything.',
+          },
+        },
+      ],
+    }),
+  );
+  server.registerPrompt(
+    'portfolio_review',
+    { description: 'Review the whole portfolio: net worth, allocation and currency exposure, structured-note and bond risk, investment income and cash flow, with the points worth acting on.' },
+    () => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              'Review my portfolio using Fenhao: net_worth, allocation, structured_notes, bonds, income and cash_forecast. ' +
+              'Summarise where the money is (classes, currencies, largest positions), which structured notes are closest to conversion and what the stress test says, ' +
+              'what the bonds and income will pay over the next 12 months, and whether any cash account runs short. Quote amounts exactly as returned ' +
+              '(decimal strings with currency) and say clearly if any figure is marked incomplete, unconverted or unpriced. ' +
+              'If you suggest changes, label them as your own judgement from these figures: Fenhao computes the numbers and gives no investment advice. Do not write anything.',
           },
         },
       ],

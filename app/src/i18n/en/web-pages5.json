@@ -236,5 +236,8 @@
   "上傳，或把 PDF 放進 $LEDGER_HOME/export/ 資料夾": "Upload, or put the PDF in the $LEDGER_HOME/export/ folder",
   "集保存摺核對": "TDCC passbook check",
   "集保 e 存摺的庫存資料和登摺資料 PDF：每支股票的股數、每筆買賣跟帳上核對，列出不符和帳上沒記的。只核對，不寫入。": "The TDCC e-passbook's holdings and movements PDFs: each stock's share count and each trade checked against the ledger, listing what differs and what the ledger lacks. Checks only, writes nothing.",
-  "核對存摺": "Check passbook"
+  "核對存摺": "Check passbook",
+  "缺轉換價": "No conversion level",
+  "缺連結標的": "No underlyings",
+  "<div><b>不完整</b>：{notes} 沒有計入壓力測試（缺連結標的、標的價格、匯率或轉換價）。</div>": "<div><b>Incomplete</b>: {notes} left out of the stress test (no underlyings, or an underlying price, an exchange rate or the conversion level is missing).</div>"
 }

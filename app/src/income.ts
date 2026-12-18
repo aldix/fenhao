@@ -19,7 +19,7 @@ import { DISTRIBUTION_CATEGORY_IDS, attributedIncomeSql, attributedRows } from '
 import { NOT_DISTRIBUTION_ROLES, roleIds } from './roles.js';
 import { couponSteps, stepRateFor } from './bonds.js';
 import { accruedIncomeSql } from './insurance.js';
-import { accrual } from './rates.js';
+import { accrual, accrualCoupon } from './rates.js';
 import { fxTable, rateLookup } from './networth.js';
 import { t, tn } from './i18n/index.js';
 
@@ -42,6 +42,8 @@ export interface IncomeEvent {
   stepUp?: boolean;
   /** How the shown date relates to the contractual one. Bonds only. */
   lagNote?: string;
+  /** A bond coupon and the bond's account: `source` is a display name, this is what identifies it. */
+  bondAccountId?: number;
 }
 
 export interface IncomeHistoryRow {
@@ -237,6 +239,19 @@ export function incomeReceived(
   return { periods, rows, unconverted };
 }
 
+/** The forecast's coupons for each bond account, by `bondAccountId`, never by name. */
+export function bondCouponForecast(events: IncomeEvent[]): Map<number, { total: D.Dec; payments: IncomeEvent[] }> {
+  const out = new Map<number, { total: D.Dec; payments: IncomeEvent[] }>();
+  for (const e of events) {
+    if (e.bondAccountId === undefined) continue;
+    const r = out.get(e.bondAccountId) ?? { total: D.ZERO, payments: [] };
+    r.total += e.amount;
+    r.payments.push(e);
+    out.set(e.bondAccountId, r);
+  }
+  return out;
+}
+
 export function incomeForecast(db: DB, months = 12): IncomeEvent[] {
   const today = new Date().toISOString().slice(0, 10);
   const lags = creditLags(db);
@@ -305,6 +320,7 @@ export function incomeForecast(db: DB, months = 12): IncomeEvent[] {
         events.push({
           date,
           source: b.name,
+          bondAccountId: b.account_id,
           currency: b.currency,
           amount: per,
           base: conv(per, b.currency),
@@ -338,6 +354,7 @@ export function incomeForecast(db: DB, months = 12): IncomeEvent[] {
           events.push({
             date,
             source: b.name,
+            bondAccountId: b.account_id,
             currency: b.currency,
             amount: per,
             base: conv(per, b.currency),
@@ -398,13 +415,15 @@ export function incomeForecast(db: DB, months = 12): IncomeEvent[] {
         firstCoupon: anchor,
         frequency: sp.coupon_frequency,
       });
-      per = D.mul(cap, a.likelyFraction);
+      const c = accrualCoupon(cap, a);
+      // No resolved day yet: the forecast keeps the cap it always used, and the note says 0 of 0.
+      per = c.likely ?? cap;
       accrualNote =
         t('區間累息：本期已確定 {days} 天中 {accruing} 天計息，按此比例推估。可能落在 {min}–{max} {currency}', {
           days: a.observedDays + a.estimatedDays,
           accruing: a.accruingDays,
-          min: D.format(D.mul(cap, a.minFraction), 0),
-          max: D.format(D.mul(cap, a.maxFraction), 0),
+          min: D.format(c.min, 0),
+          max: D.format(c.max, 0),
           currency: sp.currency,
         });
     }
