@@ -698,14 +698,15 @@ async function handlePost(
         accountId: Number(form.get('accountId') ?? 0),
         couponDate: form.get('couponDate') ?? '',
         date: form.get('date') ?? '',
-        gross: form.get('gross') ?? '0',
+        // Missing is not zero: 0 closes the period, so it has to be typed.
+        gross: form.get('gross') ?? '',
         fee: form.get('fee') ?? '0',
         toAccountId: Number(form.get('toAccountId') ?? 0),
       });
       const back = couponBack(form.get('back'));
       redirect(
         res,
-        r.ok ? `${back}?posted=${r.ids?.length ?? 0}#due` : `${back}?error=${encodeURIComponent(r.error ?? t('未知錯誤'))}#due`,
+        r.ok ? `${back}?${r.zero ? 'zero=1#skipped' : `posted=${r.ids?.length ?? 0}#due`}` : `${back}?error=${encodeURIComponent(r.error ?? t('未知錯誤'))}#due`,
       );
       return;
     }

@@ -310,9 +310,9 @@
   "跳過時間": "Skipped on",
   "把 {date} 這一期放回待入帳清單？": "Put the {date} payment back on the to-post list?",
   "放回待入帳": "Put back on the to-post list",
-  "{n} 期跳過了 · 這些錢沒有進帳本，按右邊可以放回清單": {
-    "one": "{n} payment skipped · this money is not in the ledger; the button on the right puts it back",
-    "other": "{n} payments skipped · this money is not in the ledger; the button on the right puts it back"
+  "{n} 期沒有寫交易，原因如下 · 按右邊可以放回清單": {
+    "one": "{n} payment without a transaction, for the reason shown · the button on the right puts it back",
+    "other": "{n} payments without a transaction, for the reasons shown · the button on the right puts them back"
   },
   "票息由帳本實際配息反推，到期日與識別碼查證取得 · 點發行人可修改條件": "Coupons derived from the payments in the ledger, maturity and identifiers looked up · click an issuer to edit its terms",
   "<b>已過帳</b>：寫了 {n} 筆。票息、稅費、撥款各一列。": "<b>Posted</b>: {n} rows written, one each for the coupon, tax and fees, and the payment.",
@@ -511,5 +511,6 @@
   "<b>{account}</b> 的預估不完整：{date} 要扣「{card}」{amount} {cardCurrency}，沒有匯率換成 {currency}": "<b>{account}</b> forecast incomplete: “{card}” debits {amount} {cardCurrency} on {date}, with no rate into {currency}",
   "<b>這些比例不完整</b>：{holdings} 沒有價格，沒有計入任何金額與分母。": "<b>These shares are incomplete</b>: no price for {holdings}; they are left out of every amount and denominator.",
   "{security}（{account}）": "{security} ({account})",
-  "label|票面利率": "coupon rate"
+  "label|票面利率": "coupon rate",
+  "<b>已結清</b>：這一期利息為 0，沒有寫交易，記在「跳過的配息」，可以還原。": "<b>Closed</b>: no interest for this period, so no transaction was written. It is listed under “Skipped note coupons” and can be put back."
 }

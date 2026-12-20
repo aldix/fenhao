@@ -380,6 +380,20 @@ function addMonths(iso: string, n: number): string {
   return `${yy}-${String(mm).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
 }
 
+/**
+ * The last day a fixing still speaks for: its own, or the Sunday when only weekend days
+ * follow it. No fixing is ever published for those, so none is missing. A weekday
+ * without one is missing, and so is every day after it, until a rate arrives.
+ */
+function fixingReaches(date: string): string {
+  let reach = date;
+  for (;;) {
+    const next = new Date(Date.parse(reach) + 86400_000);
+    if (next.getUTCDay() !== 0 && next.getUTCDay() !== 6) return reach;
+    reach = next.toISOString().slice(0, 10);
+  }
+}
+
 const dayCount = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400_000);
 
 /**
@@ -444,7 +458,7 @@ export function accrual(
     .prepare('SELECT date, rate, source FROM reference_rates WHERE series = ? ORDER BY date')
     .all(series) as Array<{ date: string; rate: string; source: string }>;
   const byDate = new Map(rows.map((r) => [r.date, r]));
-  const lastKnown = rows.at(-1)?.date ?? null;
+  const knownTo = rows.length ? fixingReaches(rows.at(-1)!.date) : null;
 
   const totalDays = dayCount(start, end);
   const days: AccrualDay[] = [];
@@ -470,8 +484,8 @@ export function accrual(
     }
     const hit = byDate.get(date);
     if (hit) carried = hit;
-    // Past the last published fixing there is nothing to carry forward from.
-    if (!carried || (lastKnown !== null && date > lastKnown)) {
+    // Past the last published fixing (and the weekend after it) there is nothing to carry.
+    if (!carried || (knownTo !== null && date > knownTo)) {
       unknownDays++;
       continue;
     }

@@ -18,5 +18,10 @@
   "區間計息：已知 {known} 天中 {accruing} 天計息，全期 {days} 天，金額是估計 —— 請照銀行入帳金額改": "Range accrual: {accruing} of {known} known days accrued, {days} days in the period. The amount is an estimate: enter what the bank paid",
   "{date} 配息": "{date} coupon",
   "{date} 前後有 {periods} 這幾期，請指定這筆是哪一期": "{periods} are all due around {date}: name the period this pays",
-  "{date} 前後 {days} 天內沒有排定的配息日，請指定這筆是哪一期": "No scheduled coupon date within {days} days of {date}: name the period this pays"
+  "{date} 前後 {days} 天內沒有排定的配息日，請指定這筆是哪一期": "No scheduled coupon date within {days} days of {date}: name the period this pays",
+  "利息為 0 時請指定是哪一期": "For a coupon of 0, say which period it is",
+  "配息日還沒到": "The pay date has not come yet",
+  "{date} 這一期已經結清或跳過了（{reason}），要重新過帳請先放回待入帳": "The {date} payment is already closed or skipped ({reason}). Put it back on the to-post list before posting it",
+  "{date} 不是這一檔排定的配息日": "{date} is not a scheduled pay date of this holding",
+  "這一期利息為 0": "No interest for this period"
 }

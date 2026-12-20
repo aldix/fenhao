@@ -589,6 +589,50 @@ async function officialRates(home: string): Promise<void> {
 }
 
 /**
+ * Which elapsed days of a range accrual have a fixing: a weekend takes the Friday before
+ * it, also while that Friday is the newest one; a weekday without a fixing is missing, and
+ * so is every day after it. Fixed dates, so it holds whatever day the check runs on.
+ */
+async function accrualFixings(): Promise<void> {
+  console.log('\n▸ range accrual fixings over a weekend');
+  const { open } = await import('../src/db.js');
+  const { accrual, SOFR_CMS_10Y } = await import('../src/rates.js');
+  const before = failures;
+  // 2026-12-10 is a Thursday, 12-18 a Friday. Friday's rate is above the strike, so a
+  // weekend that takes it is resolved and does not accrue.
+  const week: Array<[string, string]> = [
+    ...['10', '11', '14', '15', '16', '17'].map((d): [string, string] => [`2026-12-${d}`, '0.039']),
+    ['2026-12-18', '0.041'],
+  ];
+  const expect = (what: string, fixings: Array<[string, string]>, today: string, want: [observed: number, estimated: number, accruing: number, unknown: number], firstCoupon = '2026-12-10', source = 'synthetic:check') => {
+    const db = open(':memory:');
+    try {
+      const put = db.prepare('INSERT INTO reference_rates (series, date, rate, source) VALUES (?, ?, ?, ?)');
+      for (const [date, rate] of fixings) put.run(SOFR_CMS_10Y, date, rate, source);
+      const a = accrual(db, { strike: '0.04', firstCoupon, frequency: 4, today });
+      const got = [a.observedDays, a.estimatedDays, a.accruingDays, a.unknownDays];
+      if (got.join() !== want.join()) fail(`accrual, ${what}: observed/estimated/accruing/unknown ${got.join('/')}, expected ${want.join('/')}`);
+      if (a.observedDays + a.estimatedDays + a.unknownDays + a.futureDays !== a.totalDays) fail(`accrual, ${what}: the days do not add up to ${a.totalDays}`);
+    } finally {
+      db.close();
+    }
+  };
+  const noFriday = week.slice(0, -1);
+  expect('Friday', week, '2026-12-18', [9, 0, 8, 0]);
+  expect('Saturday', week, '2026-12-19', [10, 0, 8, 0]);
+  expect('Sunday', week, '2026-12-20', [11, 0, 8, 0]);
+  expect('Monday without a fixing', week, '2026-12-21', [11, 0, 8, 1]);
+  expect('Tuesday, still none since Friday', week, '2026-12-22', [11, 0, 8, 2]);
+  expect('the next weekend, still none since Friday', week, '2026-12-27', [11, 0, 8, 7]);
+  expect('Monday with its fixing', [...week, ['2026-12-21', '0.039']], '2026-12-21', [12, 0, 9, 0]);
+  expect('Sunday after a Friday without a fixing', noFriday, '2026-12-20', [8, 0, 8, 3]);
+  expect('Sunday after an estimated Friday', week, '2026-12-20', [0, 11, 8, 0], '2026-12-10', 'estimated:UST10Y+15.0bp');
+  expect('a period opening on the weekend', week, '2026-12-20', [2, 0, 0, 0], '2026-12-19');
+  expect('no fixing at all', [], '2026-12-20', [0, 0, 0, 11]);
+  if (failures === before) ok("a weekend takes Friday's fixing (observed or estimated) while it is the newest; a missing weekday and the days after it stay unknown");
+}
+
+/**
  * The demo's invented data stays apart from everything else: it refuses a ledger
  * holding anyone's securities or rates before writing a row, and a refresh neither
  * extends its made-up reference rate nor calibrates an estimate on it.
@@ -3027,6 +3071,35 @@ async function configForms(base: string, refs: SeedRefs): Promise<void> {
     }
   };
 
+  // ---- a range accrual's coupon form: only a typed 0 closes the period.
+  {
+    const { saveAccount } = await import('../src/accounts.js');
+    const { saveStructured } = await import('../src/structured.js');
+    const [note, bank] = withDb((db) => {
+      const acc = (name: string, assetClass: string) => {
+        const r = saveAccount(db, { name, currency: 'USD', assetClass, initialBalance: '0', ...(assetClass === 'cash' ? { deposit: true } : {}) });
+        if (!r.ok || !r.id) throw new Error(r.error);
+        return r.id;
+      };
+      const ids = [acc('Check zero note', 'structured'), acc('Check zero bank', 'cash')] as const;
+      const r = saveStructured(db, { accountId: ids[0], code: 'ZC01', name: 'Check zero note', kind: 'range_accrual', currency: 'USD', notional: '1000', couponRate: '4', couponFrequency: '4', accrualStrike: '4', issueDate: '2024-01-15', firstCouponDate: '2024-04-15', maturityDate: '2034-01-15' } as Parameters<typeof saveStructured>[1]);
+      if (!r.ok) throw new Error(r.error);
+      return ids;
+    });
+    const form = { accountId: String(note), couponDate: '2024-04-15', date: '2024-04-16', fee: '0', toAccountId: String(bank), back: '/structured' };
+    const closed = () => withDb((db) => (db.prepare('SELECT COUNT(*) AS n FROM coupon_skips WHERE account_id = ?').get(note) as { n: number }).n);
+    for (const [what, fields] of [['omitted', form], ['blank', { ...form, gross: '' }]] as const) {
+      const to = (await post('/bonds/coupon', fields)).headers.get('location') ?? '';
+      if (!to.startsWith('/structured?error=') || closed() !== 0) fail(`coupon form, amount ${what}: ${to}, ${closed()} closed`);
+    }
+    const to = (await post('/bonds/coupon', { ...form, gross: '0.00' })).headers.get('location');
+    if (to !== '/structured?zero=1#skipped' || closed() !== 1) fail(`coupon form, amount 0.00: ${to}, ${closed()} closed`);
+    withDb((db) => {
+      for (const q of ['DELETE FROM coupon_skips WHERE account_id = ?', 'DELETE FROM structured_products WHERE account_id = ?', 'DELETE FROM accounts WHERE id = ?']) db.prepare(q).run(note);
+      db.prepare('DELETE FROM accounts WHERE id = ?').run(bank);
+    });
+  }
+
   // ---- loans: the example loan typed into the form schedules exactly like the seeded one.
   const ref = refs.loan;
   const loanFields = {
@@ -3342,6 +3415,11 @@ async function mcpAgents(home: string, env: NodeJS.ProcessEnv, base: string): Pr
     const D = await import('../src/decimal.js');
     const R = await import('../src/mcp/read.js');
     const money0 = (v: string) => D.format(D.parse(v), 0);
+    /** `a` is `b` up to rounding: the figures compared here were each rounded before they were shown. */
+    const near = (a: string, b: string, tolerance: string) => {
+      const diff = D.parse(a) - D.parse(b);
+      return (diff < 0n ? -diff : diff) <= D.parse(tolerance);
+    };
     const pc1 = (v: string) => `${(Number(v) * 100).toFixed(1)}%`;
     const problems: string[] = [];
     const need = (cond: unknown, what: string) => {
@@ -3437,10 +3515,15 @@ async function mcpAgents(home: string, env: NodeJS.ProcessEnv, base: string): Pr
       need(fn > D.ZERO, `foreign net ${al.fx_sensitivity.foreign_net} should be positive on the demo`);
       for (const r of al.fx_sensitivity.base_currency_rises) {
         const expected = D.toString(-D.mul(fn, D.parse(r.rise)), 2);
-        need(r.net_worth_change === expected, `fx rise ${r.rise}: ${r.net_worth_change}, expected ${expected} (signed)`);
+        need(near(r.net_worth_change, expected, '0.01'), `fx rise ${r.rise}: ${r.net_worth_change}, expected ${expected} (signed)`);
       }
-      const drops = al.fx_sensitivity.base_currency_rises.map((r) => `<b>${money0(D.toString(-D.parse(r.net_worth_change), 2))}</b>`).join(' / ');
-      need(aPage.includes(`<b>${money0(al.fx_sensitivity.foreign_net)} `) && aPage.includes(drops), `fx sensitivity ${drops} vs /allocation`);
+      // The page rounds the exact loss to whole units, the tool to cents: 0.5 apart at most, plus the cent's own rounding.
+      const rises = al.fx_sensitivity.base_currency_rises;
+      const shown = (new RegExp(Array(rises.length).fill('<b>(-?[\\d,]+)</b>').join(' / ')).exec(aPage) ?? []).slice(1).map((v) => v.replaceAll(',', ''));
+      const shownNet = /外幣淨曝險 <b>(-?[\d,]+) /.exec(aPage)?.[1]?.replaceAll(',', '');
+      need(shownNet !== undefined && near(shownNet, al.fx_sensitivity.foreign_net, '0.505'), `foreign net ${al.fx_sensitivity.foreign_net} vs ${shownNet} on /allocation`);
+      need(rises.length > 0 && shown.length === rises.length && rises.every((r, i) => near(shown[i]!, D.toString(-D.parse(r.net_worth_change), 2), '0.505')),
+        `fx sensitivity ${rises.map((r) => r.net_worth_change).join(' / ')} vs ${shown.join(' / ')} on /allocation`);
       need(al.top_positions.length === 5, `allocation top=5 gave ${al.top_positions.length}`);
     } finally {
       await inv.close();
@@ -3526,7 +3609,8 @@ async function mcpAgents(home: string, env: NodeJS.ProcessEnv, base: string): Pr
       scenario('fixing gap', (db) => {
         const s = raSeries(db);
         const last = (db.prepare('SELECT MAX(date) AS d FROM reference_rates WHERE series = ?').get(s) as { d: string }).d;
-        const cut = new Date(Date.parse(last) - 5 * 86400_000).toISOString().slice(0, 10);
+        // A whole week, so five weekdays go missing whichever day it is run on.
+        const cut = new Date(Date.parse(last) - 7 * 86400_000).toISOString().slice(0, 10);
         const pre = (R.structuredNotes(db).data as unknown as Sn).range_accruals[0]!.current_period!;
         db.prepare('DELETE FROM reference_rates WHERE series = ? AND date > ?').run(s, cut);
         const sn = R.structuredNotes(db).data as unknown as Sn;
@@ -3624,7 +3708,7 @@ async function mcpAgents(home: string, env: NodeJS.ProcessEnv, base: string): Pr
         const fn = D.parse(d.fx_sensitivity.foreign_net);
         need(fn < D.ZERO, `net foreign liability: foreign net ${d.fx_sensitivity.foreign_net}`);
         for (const r of d.fx_sensitivity.base_currency_rises)
-          need(r.net_worth_change === D.toString(-D.mul(fn, D.parse(r.rise)), 2) && D.parse(r.net_worth_change) > D.ZERO, `net liability rise ${r.rise}: ${r.net_worth_change}`);
+          need(near(r.net_worth_change, D.toString(-D.mul(fn, D.parse(r.rise)), 2), '0.01') && D.parse(r.net_worth_change) > D.ZERO, `net liability rise ${r.rise}: ${r.net_worth_change}`);
       });
     } finally {
       if (prevNoCache === undefined) delete process.env.FENHAO_NO_CACHE;
@@ -4858,6 +4942,7 @@ async function main(): Promise<void> {
     (await import('./check-fixed-ledger.js')).checkFixedLedger(home);
     (await import('./check-distributions.js')).checkDistributions(home);
     await officialRates(home);
+    await accrualFixings();
     await demoIsolation(home, env);
     console.log('\n▸ quote refresh (canned answers)');
     {
@@ -5791,6 +5876,72 @@ async function structuredCoupons(home: string): Promise<void> {
     const r = due('2031-06-20').find((c) => c.accountId === ra && c.date === '2031-06-18');
     if (!r || D.format(r.amount, 2) !== '540.00' || !r.note || r.sweepAccountId !== other)
       fail(`range accrual 2031-06-18: ${JSON.stringify(r && { ...r, amount: D.format(r.amount, 2) })}`);
+
+    // A range accrual with no day in range pays 0: closed without a row, and
+    // it can be put back. A fixed coupon of 0 and a period not yet due are refused.
+    {
+      const rows = () => (db.prepare('SELECT COUNT(*) AS n FROM transactions').get() as { n: number }).n;
+      const n0 = rows();
+      const offered = () => due('2031-06-20').some((c) => c.accountId === ra && c.date === '2031-06-18');
+      const zero = (accountId: number, couponDate: string | null, date: string, fee = '0') => withClock('2031-06-20', () => postCoupon(db, { accountId, couponDate, date, gross: '0.00', fee, toAccountId: bank }));
+      const { unskipCoupon } = await import('../src/coupons.js');
+      if (zero(fcn, '2031-03-25', '2031-03-26').ok) fail('a fixed FCN coupon of 0 was accepted');
+      if (zero(ra, '2031-06-18', '2031-06-17').ok) fail('a zero coupon was closed before its date');
+      if (zero(ra, null, '2031-06-20').ok) fail('a zero coupon without a period was accepted');
+      if (zero(ra, '2031-06-18', '2031-06-20', '1').ok) fail('a zero coupon with a fee was accepted');
+      if (zero(ra, '2031-06-01', '2031-06-20').ok) fail('a zero coupon on an unscheduled date was accepted');
+      if (zero(ra, '2031-09-18', '2031-09-18').ok) fail('a zero coupon was closed before its date by dating it ahead');
+      if (postCoupon(db, { accountId: ra, couponDate: '2031-06-18', date: '2031-06-20', gross: '', fee: '0', toAccountId: bank }).ok) fail('a blank coupon amount was accepted');
+      if (!offered()) fail('a refused zero coupon left the list');
+      const bond = account('Example zero bond', 'bond');
+      db.prepare("INSERT INTO bond_terms (account_id, issuer, face_value, coupon_rate, coupon_frequency, maturity_date, source) VALUES (?, 'Example Co', 100000, '0.05', 2, '2035-06-18', 'synthetic')").run(bond);
+      if (!due('2031-06-20').some((c) => c.accountId === bond) || zero(bond, '2031-06-18', '2031-06-20').ok) fail('a bond coupon of 0 was accepted');
+      db.prepare('DELETE FROM bond_terms WHERE account_id = ?').run(bond);
+      // No day in range at all: the list itself offers 0.00.
+      const out = account('Example all out of range', 'structured');
+      terms(out, { code: 'RA09', name: 'Example all out of range', kind: 'range_accrual', notional: '80000', couponRate: '5.4', couponFrequency: '4', accrualStrike: '2', firstCouponDate: '2031-03-18', maturityDate: '2038-03-18', issueDate: '2030-12-18' });
+      const none = due('2031-06-20').find((c) => c.accountId === out && c.date === '2031-06-18');
+      if (!none || D.toString(none.amount, 2) !== '0.00' || !zero(out, '2031-06-18', '2031-06-20').zero) fail(`a range accrual with no day in range: ${none && D.toString(none.amount, 2)}`);
+      const z = zero(ra, '2031-06-18', '2031-06-20');
+      const kept = listCouponSkips(db).find((k) => k.accountId === ra && k.couponDate === '2031-06-18');
+      if (!z.ok || !z.zero || z.ids?.length || rows() !== n0 || offered() || kept?.reason !== '這一期利息為 0')
+        fail(`zero range-accrual coupon: ${JSON.stringify({ z, rows: rows() - n0, offered: offered(), kept })}`);
+      if (!couponCards(db, 'structured', new URLSearchParams({ zero: '1' })).includes('已結清')) fail('/structured: no message after a zero coupon');
+      // Closed means closed: a second 0 keeps the record, a real amount needs the
+      // period put back first, named or inferred, from the page or an agent.
+      const pay = (couponDate: string | null) => postCoupon(db, { accountId: ra, couponDate, date: '2031-06-20', gross: '540', fee: '0', toAccountId: bank });
+      const { proposeDividend } = await import('../src/mcp/changes.js');
+      const { confirmDraft } = await import('../src/mcp/drafts.js');
+      const who = { id: 'stdio', label: 'check', canWrite: true, transport: 'stdio' as const };
+      const ask = () => proposeDividend(db, who, { kind: 'coupon', account: 'Example range accrual', gross: '540', date: '2031-06-20', to_account: 'Example USD bank' } as Parameters<typeof proposeDividend>[2]);
+      const refusal = (fn: () => unknown) => { try { fn(); return ''; } catch (e) { return e instanceof Error ? e.message : String(e); } };
+      db.prepare("UPDATE coupon_skips SET reason = 'kept reason' WHERE account_id = ? AND coupon_date = '2031-06-18'").run(ra);
+      const twice = [zero(ra, '2031-06-18', '2031-06-20'), pay('2031-06-18'), pay(null)];
+      const reason = listCouponSkips(db).find((k) => k.accountId === ra)?.reason;
+      if (twice.some((x) => x.ok || !/kept reason.*請先放回/.test(x.error ?? '')) || reason !== 'kept reason' || rows() !== n0)
+        fail(`posting over a closed period: ${JSON.stringify({ twice, reason, rows: rows() - n0 })}`);
+      if (!/請先放回/.test(refusal(ask))) fail('an agent may post over a closed period');
+      unskipCoupon(db, ra, '2031-06-18');
+      if (!offered()) fail('a zero coupon put back is not offered again');
+      // Proposed while open, closed on the page before the agent confirms.
+      const draft = (ask().data as { draft_id: string }).draft_id;
+      if (!zero(ra, '2031-06-18', '2031-06-20').ok) fail('closing a period again after putting it back');
+      if (!/請先放回/.test(refusal(() => confirmDraft(db, who, draft))) || rows() !== n0) fail('a draft was confirmed over a period closed meanwhile');
+      unskipCoupon(db, ra, '2031-06-18');
+      const paid = pay('2031-06-18');
+      const after = zero(ra, '2031-06-18', '2031-06-20');
+      if (!paid.ok || after.ok || !/已經記過了/.test(after.error ?? '') || listCouponSkips(db).some((k) => k.accountId === ra))
+        fail(`put back, paid, then zero: ${JSON.stringify({ paid, after })}`);
+      if (paid.ids?.length) deleteEntry(db, paid.ids[0]!);
+      if (rows() !== n0 || !offered()) fail('deleting the payment does not put the period back');
+      db.prepare('UPDATE structured_products SET coupon_conditional = 1 WHERE account_id = ?').run(fcn);
+      const c = zero(fcn, '2031-03-25', '2031-03-26');
+      if (!c.ok || !c.zero) fail(`a conditional FCN coupon of 0 was refused: ${c.error}`);
+      unskipCoupon(db, fcn, '2031-03-25');
+      const posted = zero(fcn, '2031-02-25', '2031-02-26');
+      if (posted.ok || !/已經記過了/.test(posted.error ?? '') || listCouponSkips(db).some((k) => k.accountId === fcn)) fail(`a posted period was closed as zero: ${JSON.stringify(posted)}`);
+      db.prepare('UPDATE structured_products SET coupon_conditional = 0 WHERE account_id = ?').run(fcn);
+    }
 
     const sk = skipCoupon(db, { accountId: fcn, couponDate: '2031-03-25', reason: 'synthetic: exited early' });
     if (!sk.ok || listCouponSkips(db).find((k) => k.couponDate === '2031-03-25')?.kind !== 'structured') fail('skipping an FCN coupon is not filed under structured');

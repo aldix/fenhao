@@ -1590,7 +1590,7 @@ export function couponCards(db: DB, kind: 'bond' | 'structured', q?: URLSearchPa
           ]),
           ['', '', '', '', ''],
         ),
-        tn('{n} 期跳過了 · 這些錢沒有進帳本，按右邊可以放回清單', skips.length),
+        tn('{n} 期沒有寫交易，原因如下 · 按右邊可以放回清單', skips.length),
         'skipped',
       )
     : '';
@@ -1603,6 +1603,7 @@ export function couponCards(db: DB, kind: 'bond' | 'structured', q?: URLSearchPa
             : t('<b>已過帳</b>：寫了 {n} 筆。配息、稅費、撥款各一列。', { n: esc(posted) }),
         )
       : '') +
+    (q?.get('zero') ? note(t('<b>已結清</b>：這一期利息為 0，沒有寫交易，記在「跳過的配息」，可以還原。')) : '') +
     (cErr ? note(t('<b>沒有過帳</b>：{error}', { error: esc(cErr) })) : '') +
     dueCard +
     skipCard +

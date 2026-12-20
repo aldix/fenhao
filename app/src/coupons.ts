@@ -301,6 +301,18 @@ export function skipCoupon(
   return { ok: true };
 }
 
+/**
+ * Why a period cannot be posted because it was passed over or closed at 0, or
+ * null. It has to be put back first: posted on top, the page would list the
+ * same period as paid and as never paid.
+ */
+function closedError(db: DB, accountId: number, couponDate: string): string | null {
+  const s = db.prepare('SELECT reason FROM coupon_skips WHERE account_id = ? AND coupon_date = ?').get(accountId, couponDate) as
+    | { reason: string }
+    | undefined;
+  return s ? t('{date} 這一期已經結清或跳過了（{reason}），要重新過帳請先放回待入帳', { date: couponDate, reason: s.reason }) : null;
+}
+
 /** Put a skipped period back on the list. */
 export function unskipCoupon(db: DB, accountId: number, couponDate: string): { ok: boolean } {
   db.prepare('DELETE FROM coupon_skips WHERE account_id = ? AND coupon_date = ?').run(accountId, couponDate);
@@ -503,6 +515,8 @@ export interface PostCouponInput {
 export interface PostCouponResult {
   ok: boolean;
   ids?: number[];
+  /** The period paid nothing: closed on record (coupon_skips), no rows written. */
+  zero?: boolean;
   error?: string;
 }
 
@@ -512,6 +526,11 @@ export interface PostCouponResult {
  * Three rows at most, for the same reason a mortgage payment is three: the gross
  * coupon, what was taken off it, and what actually reached the bank. Netting
  * them into one row would lose the tax, which is the figure needed at year end.
+ *
+ * A range accrual (or any conditional coupon) can pay exactly 0: no day in
+ * range, no interest. No money moved, so no row is written; the period is
+ * closed in coupon_skips with that reason, and can be put back from there. A
+ * fixed coupon of 0 is a typing mistake and stays refused.
  */
 export function postCoupon(db: DB, input: PostCouponInput): PostCouponResult {
   const num = (v: string) => /^\d+(\.\d+)?$/.test((v ?? '').replace(/[, ]/g, ''));
@@ -522,7 +541,11 @@ export function postCoupon(db: DB, input: PostCouponInput): PostCouponResult {
 
   const gross = D.parse(input.gross.replace(/[, ]/g, ''));
   const fee = input.fee ? D.parse(input.fee.replace(/[, ]/g, '')) : D.ZERO;
-  if (gross === D.ZERO) return { ok: false, error: t('票息金額不可為 0') };
+  const terms = db
+    .prepare('SELECT kind, coupon_conditional AS conditional FROM structured_products WHERE account_id = ?')
+    .get(input.accountId) as { kind: string; conditional: number } | undefined;
+  const mayBeZero = !!terms && (terms.kind === 'range_accrual' || terms.conditional === 1);
+  if (gross === D.ZERO && !mayBeZero) return { ok: false, error: t('票息金額不可為 0') };
   if (fee > gross) return { ok: false, error: t('稅費不可以大於票息') };
 
   const acc = db.prepare('SELECT name, currency FROM accounts WHERE id = ?').get(input.accountId) as
@@ -543,9 +566,28 @@ export function postCoupon(db: DB, input: PostCouponInput): PostCouponResult {
   const given = (input.couponDate ?? '').trim();
   if (given && !/^\d{4}-\d{2}-\d{2}$/.test(given)) return { ok: false, error: t('配息日格式須為 YYYY-MM-DD') };
 
+  if (gross === D.ZERO) {
+    if (!given) return { ok: false, error: t('利息為 0 時請指定是哪一期') };
+    const today = new Date().toISOString().slice(0, 10);
+    if (given > input.date || given > today) return { ok: false, error: t('配息日還沒到') };
+    const sched = schedules(db).find((x) => x.id === input.accountId);
+    if (!sched?.dates(given, given).length) return { ok: false, error: t('{date} 不是這一檔排定的配息日', { date: given }) };
+    return db
+      .transaction((): PostCouponResult => {
+        const dup = settlement(db)(input.accountId, given);
+        if (dup) return { ok: false, error: t('這一期（{date}）看起來已經記過了，見交易 #{id}', { date: given, id: dup.id }) };
+        // Also a second submit: the reason already on record is kept.
+        const closed = closedError(db, input.accountId, given);
+        if (closed) return { ok: false, error: closed };
+        const r = skipCoupon(db, { accountId: input.accountId, couponDate: given, reason: input.comment?.trim() || t('這一期利息為 0') });
+        return r.ok ? { ok: true, ids: [], zero: true } : r;
+      })
+      .immediate();
+  }
+
   // A structured note's coupon is income of its own kind (投資收入:結構型商品 in
   // the imported ledger), which is where the hand-typed ones went.
-  const structured = !!db.prepare('SELECT 1 FROM structured_products WHERE account_id = ?').get(input.accountId);
+  const structured = !!terms;
   const role = structured ? 'structured_coupon' : 'bond_coupon';
   const incomeCat = postingCategory(db, role)?.id ?? null;
   const feeCat = postingCategory(db, 'investment_fee')?.id ?? null;
@@ -583,6 +625,8 @@ export function postCoupon(db: DB, input: PostCouponInput): PostCouponResult {
       // No schedule to name a period from: matched by its own date, as before.
       const dup = settled(input.accountId, couponDate ?? input.date);
       if (dup) throw new Error(t('這一期（{date}）看起來已經記過了，見交易 #{id}', { date: couponDate ?? input.date, id: dup.id }));
+      const closed = couponDate ? closedError(db, input.accountId, couponDate) : null;
+      if (closed) throw new Error(closed);
       const label = couponDate ?? input.date;
       const note = input.comment?.trim() || (structured ? t('{date} 配息', { date: label }) : t('{date} 票息', { date: label }));
 
