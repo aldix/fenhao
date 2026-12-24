@@ -1,0 +1,28 @@
+{
+  "確定刪除這筆？\n\n{date}　{memo}\n\n刪除無法復原，除非另有備份。": "Delete this entry?\n\n{date}  {memo}\n\nThis cannot be undone unless you have a backup.",
+  "會一併刪掉 {n} 筆。": {
+    "one": "{n} entry will be deleted with it. ",
+    "other": "{n} entries will be deleted together. "
+  },
+  "這個排程已刪除，不會因此回來。": "The bill itself was deleted and does not come back.",
+  "這筆是週期收支過帳的。": "It was posted from a recurring bill. ",
+  "它是一起記的 {n} 筆之一，會整組刪掉。": "It is one of {n} rows recorded together; all of them are deleted.",
+  "{date}，剩 {n} 期": {
+    "one": "{date}, {n} payment left",
+    "other": "{date}, {n} payments left"
+  },
+  "之後的期數已經過帳過，排程維持不變。": "A later payment was posted since, so the schedule stays as it is.",
+  "之後跳過了一期，排程維持不變。": "A later payment was skipped since, so the schedule stays as it is.",
+  "過帳之後排程改過，維持現在的樣子。": "The schedule was changed after this posting and stays as it is now.",
+  "這是補過的一期，本來就沒有動到排程，排程維持不變。": "This payment was posted again later and never moved the schedule, which stays as it is.",
+  "過帳時還沒有記下排程原本的狀態，只能刪帳目，排程維持不變。": "What the schedule was before this posting is not on record, so only the entries can be deleted; the schedule stays as it is.",
+  "排程會退回過帳前的樣子：下次 {at}。": "The schedule goes back to what it was before: next {at}.",
+  "這一期之後可以補過帳，不會多用一期。": " This payment can be posted again later without using another one.",
+  "排程退回 {at}": "Schedule goes back to {at}",
+  "排程不動：之後還有過帳": "Schedule stays: a later payment was posted",
+  "排程不動：之後跳過了一期": "Schedule stays: a later payment was skipped",
+  "排程不動：之後改過": "Schedule stays: it was changed since",
+  "排程不動：這一期是補過帳的": "Schedule stays: this one replaced an undone posting",
+  "排程已刪除": "Schedule deleted",
+  "只刪帳目，排程不動": "Only the entries can go; the schedule stays"
+}

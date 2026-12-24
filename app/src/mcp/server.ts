@@ -26,7 +26,7 @@ Investments: structured_notes, bonds and allocation return the figures the corre
 Reading: every amount is a decimal string with its currency; never do arithmetic in floating point on them. When a result says "incomplete", "unconverted" or "unpriced", say so to the user instead of presenting the figure as complete -- a missing FX rate or price is not zero. Signs are as stored: expense negative, income positive, a transfer positive and leaving its account.
 
 Writing (only when write tools are available) is two-phase and nothing is written until the user approves:
-1. propose_entry / propose_entries / propose_bill_post / propose_trade / propose_dividend / propose_edit / propose_delete validates with the app's own rules and returns a draft_id and a preview: the entries as they would be stored (or, for an edit, before and after; for a delete, what goes), each account's balance after, holdings for a trade, and warnings (possible duplicate, unusual amount, dated before the balance baseline, new payee, a funding transfer dropped because the account already holds the cash).
+1. propose_entry / propose_entries / propose_bill_post / propose_trade / propose_dividend / propose_edit / propose_delete validates with the app's own rules and returns a draft_id and a preview: the entries as they would be stored (or, for an edit, before and after; for a delete, what goes), each account's balance after, holdings for a trade, and warnings (possible duplicate, unusual amount, dated before the balance baseline, new payee, a funding transfer dropped because the account already holds the cash, a mortgage payment whose rows no longer add up).
 2. Show the user the full preview, including every warning, and ask for explicit approval.
 3. Only after the user says yes, call confirm_draft(draft_id). Never confirm a draft the user has not seen and approved, and never set allow_history_change without asking them. Otherwise call discard_draft.
 A confirmed draft is one batch; undo_batch(batch_id) reverses it (an edit is put back as it was, a deleted entry comes back with its id). Categories must be existing full names (list_categories); unknown ones are refused, not created. Investment accounts are containers: a buy is cash moving into the account (funding_account) plus the purchase inside it.`;
@@ -178,21 +178,23 @@ export function buildServer(ctx: McpContext): McpServer {
     );
     tool(
       'propose_bill_post',
-      'Propose posting one occurrence of a recurring bill (recurring_due lists them): the same entries the 過帳 button writes (a mortgage as three legs, a fund purchase with its buy when quantity/price are given). Writes nothing.',
+      'Propose posting one payment of a recurring bill (recurring_due lists them): the same entries the 過帳 button writes (a mortgage as three legs, a fund purchase with its buy when quantity/price are given). Each scheduled date is posted once and uses one of the bill\'s remaining payments; one that was undone while later ones stand (undone_periods) can be posted again without using another. The preview shows the schedule before and after, and price_check for a fund purchase (as propose_trade does). Writes nothing.',
       {
         bill_id: z.number().int(),
-        date: date.optional().describe('Defaults to the bill\'s next date'),
-        amount: decimal.optional().describe('This period\'s actual amount, when it differs from the template'),
-        quantity: decimal.optional(),
-        price: decimal.optional(),
-        commission: decimal.optional(),
+        period: date.optional().describe('Which payment: its scheduled date. Defaults to the bill\'s next date; required when the payment was made on another day'),
+        date: date.optional().describe('The day it was paid. Defaults to the scheduled date'),
+        amount: decimal.optional().describe('This period\'s actual amount, when it differs from the template; in the account\'s own currency'),
+        to_amount: decimal.optional().describe('What a transfer adds to the other account, when that is a different figure (another currency, a fee on the way)'),
+        quantity: decimal.optional().describe('Units of the fund purchase the payment is for, as on the statement. Give it with price, or leave out both to post the debit alone'),
+        price: decimal.optional().describe('Price per unit, in the currency of the fund\'s account'),
+        commission: decimal.optional().describe('Fee of the purchase, only with quantity and price'),
       },
       true,
       (db, a) => W.proposeBillPost(db, p, a),
     );
     tool(
       'propose_trade',
-      'Propose a trade in an investment account: buy, sell, add_shares (bonus or transferred-in shares, no cost) or remove_shares. The amount is quantity x price, plus fee and tax on a buy, less them on a sell. funding_account (a bank in the same currency) writes the cash leg too, as the entry form\'s 資金來源 does: money in for a buy, proceeds out for a sell. If the account already holds enough cash for a buy, the funding leg is dropped with a warning (the double-debit trap) unless force_funding. Selling or removing more shares than held on that date is refused. Writes nothing.',
+      'Propose a trade in an investment account: buy, sell, add_shares (bonus or transferred-in shares, no cost) or remove_shares. The amount is quantity x price, plus fee and tax on a buy, less them on a sell. funding_account (a bank in the same currency) writes the cash leg too, as the entry form\'s 資金來源 does: money in for a buy, proceeds out for a sell. If the account already holds enough cash for a buy, the funding leg is dropped with a warning (the double-debit trap) unless force_funding. Selling or removing more shares than held on that date is refused. The price of a fund buy is compared with the fund\'s last quote on or before that day: price_check in the preview, with a warning when it is below half or above twice the quote or could not be compared. Writes nothing.',
       {
         account: accountRef.describe('The investment account (list_accounts; equity, fund, bond or structured)'),
         security: z.union([z.string(), z.number().int()]).describe('Security id, quote symbol or exact name (holdings)'),
@@ -231,12 +233,12 @@ export function buildServer(ctx: McpContext): McpServer {
     );
     tool(
       'propose_edit',
-      'Propose changing an existing entry by id: date, amount, to_amount (cross-currency transfers), category, payee or memo. Saved through the entry form\'s own path, so an imported entry is adopted (kept on re-import). Not for template rows, posted recurring bills (propose_delete and post again), a dividend posting, or a trade\'s amount (derived from quantity and price). The preview shows the entry before and after. Undo restores the previous version exactly. Writes nothing.',
+      'Propose changing an existing entry by id: date, amount, to_amount (what the destination of a transfer received), category, payee or memo. Payee and memo can change on any entry but a recurring-bill template. The rest follows the entry form\'s rule, judged on every row the entry is linked to: a dividend or coupon posting, a trade\'s amount (quantity x price), the amount of a trade\'s cash leg, the category or amount of an entry split across categories and the date of a mortgage payment are refused, with the reason and the tool that corrects them. Only what changes is written: links, tags and cleared states stay, and an imported entry is adopted (kept on re-import). The preview shows the entry and the rows linked to it before and after. Undo restores the previous version exactly (a payee it created stays in the list). Writes nothing.',
       {
         id: z.number().int().describe('Entry id (search_transactions)'),
         date: date.optional(),
-        amount: decimal.optional().describe('New positive magnitude; the sign follows the type'),
-        to_amount: decimal.optional(),
+        amount: decimal.optional().describe('New positive magnitude; the sign follows the type. 0 only for the principal or interest of a mortgage payment'),
+        to_amount: decimal.optional().describe('Received amount of a transfer: needed with amount where the two sides differ or the currencies do, and records it where none is on record'),
         category: z.string().optional().describe('Existing full category name; "" clears it'),
         payee: z.string().optional().describe('Payee name; "" clears it, a new name is created on confirm'),
         memo: z.string().max(500).optional().describe('"" clears it'),
@@ -246,8 +248,11 @@ export function buildServer(ctx: McpContext): McpServer {
     );
     tool(
       'propose_delete',
-      'Propose deleting an entry by id, the way the delete button does: every leg of a posted recurring bill goes together (and the bill becomes due again), a trade goes with its funding leg, a dividend posting as a whole, and an imported entry is remembered so a re-import does not bring it back. Undo puts every row back with its id. Writes nothing.',
-      { id: z.number().int().describe('Entry id (search_transactions)') },
+      'Propose deleting an entry by id, the way the delete button does: every leg of a posted recurring bill goes together, a trade goes with its funding leg, a dividend posting as a whole, and an imported entry is remembered so a re-import does not bring it back. A bill\'s schedule goes back only for its latest posting, and only if it was not changed since; the preview says what it does. Undo puts every row back with its id. Writes nothing.',
+      {
+        id: z.number().int().describe('Entry id (search_transactions)'),
+        entries_only: z.boolean().optional().describe('Only for a posting from before the app recorded what the schedule was: remove its entries and leave the schedule alone. Ask the user first'),
+      },
       true,
       (db, a) => C.proposeDelete(db, p, a),
     );

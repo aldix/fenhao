@@ -29,10 +29,11 @@ import { addEntry, payeeIdFor, resolveCategory, type EntryInput } from '../entry
 import { duplicatePool, listBatches, takeDuplicate, undoBatch } from '../csv-import.js';
 import { cashBalances } from '../networth.js';
 import { checkBaseline, baselineInfo } from '../baseline.js';
-import { duePosts, listBills, postBill } from '../recurring.js';
+import { billRev, duePosts, listBills, namelessBills, postBill, undonePeriods, undoPlan, type PostInput } from '../recurring.js';
 import { amt, findAccount, InputError, today, type ToolResult } from './read.js';
 import type { Principal } from './tokens.js';
-import { applyChange, isChangeKind, journalSize, restoreJournal, type Journal } from './changes.js';
+import { fundPrice } from '../fund-price.js';
+import { applyChange, entriesOnlyError, isChangeKind, journalSize, priceCheck, priceWarnings, restoreJournal, samePrice, scheduleWords, standing, type Journal } from './changes.js';
 
 /** How long a proposal stays confirmable. */
 export const DRAFT_TTL_MINUTES = 30;
@@ -64,10 +65,11 @@ export function dryRun<T>(db: DB, fn: () => T): T {
 
 const AMOUNT = /^\d+(\.\d{1,2})?$/;
 
-export function cleanAmount(v: string | undefined, what: string): string {
+/** An amount as given, checked. `zero`: whether nothing is an amount here is for the write function to say. */
+export function cleanAmount(v: string | undefined, what: string, zero = false): string {
   const s = (v ?? '').replace(/[, ]/g, '');
   if (!AMOUNT.test(s)) throw new DraftError(`${what} must be a positive decimal string with at most two decimals, like "1200" or "35.50" (got ${JSON.stringify(v ?? '')})`);
-  if (D.parse(s) === D.ZERO) throw new DraftError(`${what} must be greater than zero`);
+  if (!zero && D.parse(s) === D.ZERO) throw new DraftError(`${what} must be greater than zero`);
   return s;
 }
 
@@ -94,7 +96,12 @@ export interface DraftPayload {
   entries?: StoredEntry[];
   /** Trades, dividends, edits and deletes (changes.ts); its shape is the kind's own. */
   change?: unknown;
-  bill?: { billId: number; nextDate: string; date: string; amount: string | null; quantity: string | null; price: string | null; commission: string | null };
+  /**
+   * `period`, `rev`, `replaces`: which payment it is and the schedule as it stood (absent in drafts written before they
+   * were kept). `priceSeen`: the key of the price comparison in the preview, when it buys units of a fund. `writes`:
+   * the money of every row in the preview, which is what confirming has to write.
+   */
+  bill?: { billId: number; nextDate: string; priceSeen?: string | null; writes?: string } & PostInput;
   /** Dated on or before the baseline: confirming needs allow_history_change. */
   history: boolean;
   /** Account names the draft writes to; the only ones a history change may move. */
@@ -160,6 +167,10 @@ export function storeDraft(db: DB, p: Principal, kind: string, payload: DraftPay
 
 export const CONFIRM_HINT =
   'Nothing has been written. Show this preview to the user (date, account, signed amount, category, payee, balance after, every warning) and call confirm_draft only after they explicitly approve it; otherwise call discard_draft.';
+
+/** What it costs to change something imported that has no uid of its own (import-ledger.ts). */
+export const NAMELESS = (what: 'entry' | 'schedule', done: string, there: string): string =>
+  `imported ${what} without a uid of its own: once it is ${done} here, nothing tells which one of an AceMoney file it is, and no such file can be imported into this ledger any more. Say so to the user; if they still import from AceMoney, ${there} there and import again instead`;
 
 // ---------------------------------------------------------------------------
 // Proposing entries
@@ -311,38 +322,110 @@ export function proposeEntries(db: DB, p: Principal, list: EntryProposal[]): Too
 // ---------------------------------------------------------------------------
 // Proposing a recurring-bill posting
 
+interface PostingRow {
+  id: number;
+  comment: string | null;
+  account: string;
+  to_account: string | null;
+  part: string;
+  date: string;
+  type: string;
+  amount: number;
+  transfer_amount: number | null;
+  account_id: number;
+  currency: string;
+  to_account_id: number | null;
+  to_currency: string | null;
+}
+
+/** The rows a posting wrote, each with its categories and trade. */
+function postingRows(db: DB, ids: number[]) {
+  const rows = db
+    .prepare(
+      `SELECT t.id, t.comment, a.name AS account, ta.name AS to_account, p.part, t.date, t.type, t.amount, t.transfer_amount,
+              t.account_id, a.currency, t.to_account_id, ta.currency AS to_currency
+         FROM transactions t JOIN bill_posting_rows p ON p.transaction_id = t.id
+         JOIN accounts a ON a.id = t.account_id LEFT JOIN accounts ta ON ta.id = t.to_account_id
+        WHERE t.id IN (SELECT value FROM json_each(?)) ORDER BY t.id`,
+    )
+    .all(JSON.stringify(ids)) as PostingRow[];
+  const splits = db.prepare('SELECT s.category_id, s.amount, c.full_name AS category FROM transaction_splits s LEFT JOIN categories c ON c.id = s.category_id WHERE s.transaction_id = ? ORDER BY s.id');
+  const trade = db.prepare('SELECT tr.security_id, tr.type, tr.quantity, tr.price, tr.commission, tr.dividend, s.name AS security FROM trades tr JOIN securities s ON s.id = tr.security_id WHERE tr.transaction_id = ?');
+  return rows.map((r) => ({
+    ...r,
+    splits: splits.all(r.id) as Array<{ category_id: number | null; amount: number; category: string | null }>,
+    trade: (trade.get(r.id) as { type: string; quantity: string; price: string; security: string } | undefined) ?? null,
+  }));
+}
+type PostingRows = ReturnType<typeof postingRows>;
+
+/**
+ * What the user agrees to in a posting: each part with its day, amounts,
+ * accounts, currencies, categories and trade. Not the ids its rows were given
+ * for the preview, and not what names and memos say.
+ */
+const moneyOf = (rows: PostingRows): string =>
+  JSON.stringify(
+    rows.map(({ id, comment, account, to_account, splits, trade, ...money }) => ({
+      ...money,
+      splits: splits.map((s) => [s.category_id, s.amount]),
+      trade: trade && { ...trade, security: undefined },
+    })),
+  );
+
+const inWords = (rows: PostingRows): string =>
+  rows
+    .map(
+      (r) =>
+        `${r.account} ${amt(D.fromMinor(r.amount))} ${r.currency}${r.to_account ? ` -> ${r.to_account}` : ''}${r.splits[0]?.category ? ` [${r.splits[0].category}]` : ''}` +
+        (r.trade?.type === 'buy' ? ` [buy ${r.trade.quantity} ${r.trade.security} at ${r.trade.price}]` : ''),
+    )
+    .join('; ');
+
 export function proposeBillPost(
   db: DB,
   p: Principal,
-  args: { bill_id: number; date?: string; amount?: string; quantity?: string; price?: string; commission?: string },
+  args: { bill_id: number; period?: string; date?: string; amount?: string; to_amount?: string; quantity?: string; price?: string; commission?: string },
 ): ToolResult {
   const bill = listBills(db).find((b) => b.id === args.bill_id);
   if (!bill) throw new DraftError(`no recurring bill ${args.bill_id} (recurring_due lists the due ones)`);
-  const amount = args.amount ? cleanAmount(args.amount, 'amount') : null;
-  const date = args.date?.trim() || bill.nextDate;
-  const opts = { amount, date, quantity: args.quantity ?? null, price: args.price ?? null, commission: args.commission ?? null };
+  const undone = undonePeriods(db, bill.id);
+  const asked = args.period?.trim() || null;
+  const date = args.date?.trim() || asked || bill.nextDate;
+  // The day it was paid does not say which payment it was: an early one, a late one, or one that is entered already.
+  if (!asked && date !== bill.nextDate)
+    throw new DraftError(
+      `${date} is not this bill's next date (${bill.nextDate}). Say which payment it is: period=${bill.nextDate} for the next one` +
+        (undone.length ? `, or one that was undone (${undone.map((u) => u.period).join(', ')})` : ''),
+    );
+  const period = asked ?? bill.nextDate;
+  const replaces = period === bill.nextDate ? null : (undone.find((u) => u.period === period)?.id ?? null);
+  const opts: PostInput = {
+    amount: args.amount ? cleanAmount(args.amount, 'amount') : null,
+    transferAmount: args.to_amount ? cleanAmount(args.to_amount, 'to_amount') : null,
+    date,
+    quantity: args.quantity ?? null,
+    price: args.price ?? null,
+    commission: args.commission ?? null,
+    period,
+    rev: billRev(db, bill.id),
+    replaces,
+  };
   const touched = [bill.accountId, ...(bill.toAccountId ? [bill.toAccountId] : [])];
   const horizon = [today(), date].sort().at(-1)!;
   const before = balancesOf(db, touched, horizon);
   const dry = dryRun(db, () => {
     const r = postBill(db, bill.id, opts);
     if (!r.ok || !r.id) return { error: r.error ?? 'refused' };
-    const legs = db
-      .prepare(
-        `SELECT t.id, t.type, t.amount, t.transfer_amount, t.comment, a.name AS account, a.currency, ta.name AS to_account,
-                c.full_name AS category
-           FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN accounts ta ON ta.id = t.to_account_id
-           LEFT JOIN transaction_splits s ON s.transaction_id = t.id LEFT JOIN categories c ON c.id = s.category_id
-          WHERE t.from_bill = ? AND t.date = ? AND t.id >= ? ORDER BY t.id`,
-      )
-      .all(bill.id, date, r.id) as Array<{ id: number; type: string; amount: number; transfer_amount: number | null; comment: string | null; account: string; currency: string; to_account: string | null; category: string | null }>;
-    return { legs, after: balancesOf(db, touched, horizon) };
+    const then = db.prepare('SELECT next_date AS date, number_of_payments AS left FROM bills WHERE id = ?').get(bill.id) as { date: string; left: number | null };
+    return { rows: postingRows(db, r.ids!), then, after: balancesOf(db, touched, horizon), price: fundPrice(db, r.id) };
   });
   if ('error' in dry) throw new DraftError(dry.error ?? 'refused');
-  const warnings: string[] = [];
-  const due = duePosts(db, { lookaheadDays: 400 }).find((d) => d.bill.id === bill.id);
+  const warnings: string[] = priceWarnings(dry.price);
+  const due = replaces ? undefined : duePosts(db, { lookaheadDays: 400 }).find((d) => d.bill.id === bill.id);
   if (due?.maybeAlreadyRecorded)
     warnings.push(`possibly already recorded by hand: entry #${due.maybeAlreadyRecorded.id} on ${due.maybeAlreadyRecorded.date} (${amt(due.maybeAlreadyRecorded.amount)})`);
+  if (namelessBills(db).has(bill.id)) warnings.push(NAMELESS('schedule', 'posted', 'post it'));
   if (due && due.days > 3) warnings.push(`not due until ${bill.nextDate} (${due.days} days)`);
   const base = baselineDate(db);
   const history = !!base && date <= base;
@@ -352,29 +435,35 @@ export function proposeBillPost(
     const a = findAccount(db, id);
     return { id, name: a.name, currency: a.currency, balance_before: amt(before.get(id)!), balance_after: amt(dry.after.get(id)!), as_of: horizon };
   });
-  const legs = dry.legs.map((l) => ({
+  const legs = dry.rows.map((l) => ({
     type: l.type,
     account: l.account,
     amount_stored: amt(D.fromMinor(l.amount)),
     currency: l.currency,
     to_account: l.to_account,
     to_amount_stored: l.to_account && l.transfer_amount !== null ? amt(D.fromMinor(l.transfer_amount)) : null,
-    category: l.category,
+    category: l.splits[0]?.category ?? null,
     memo: l.comment,
   }));
   const preview = {
     bill: { id: bill.id, description: bill.comment ?? bill.target, next_date: bill.nextDate, frequency: bill.frequency },
+    period,
+    replaces_undone_posting: replaces !== null,
     date,
     legs,
-    next_date_after: 'advances one period (posting the same period twice is impossible)',
+    schedule: { before: standing({ date: bill.nextDate, left: bill.numberOfPayments }), after: standing(dry.then) },
+    ...(dry.price ? { price_check: priceCheck(dry.price) } : {}),
     balances: accounts,
     warnings,
   };
-  const d = storeDraft(db, p, 'bill', { bill: { billId: bill.id, nextDate: bill.nextDate, ...opts }, history, touches: accounts.map((a) => a.name) }, preview);
+  const d = storeDraft(db, p, 'bill', { bill: { billId: bill.id, nextDate: bill.nextDate, ...opts, priceSeen: dry.price?.key ?? null, writes: moneyOf(dry.rows) }, history, touches: accounts.map((a) => a.name) }, preview);
   return {
     summary:
-      `Draft ${d.id} (expires ${d.expiresAt}): post "${preview.bill.description}" on ${date} as ${legs.length} entr${legs.length === 1 ? 'y' : 'ies'}: ` +
-      legs.map((l) => `${l.account} ${l.amount_stored} ${l.currency}${l.to_account ? ` -> ${l.to_account}` : ''}${l.category ? ` [${l.category}]` : ''}`).join('; ') +
+      `Draft ${d.id} (expires ${d.expiresAt}): post the ${period} payment of "${preview.bill.description}", dated ${date}, as ${legs.length} entr${legs.length === 1 ? 'y' : 'ies'}: ` +
+      inWords(dry.rows) +
+      (replaces
+        ? `. It takes the place of a posting that was undone: no payment is used and the schedule stays at ${bill.nextDate}`
+        : `. The schedule moves on to ${dry.then.date}${dry.then.left === null ? '' : `, ${dry.then.left} payment(s) left`}`) +
       `. Balance after: ${accounts.map((a) => `${a.name} ${a.balance_before} -> ${a.balance_after} ${a.currency}`).join('; ')}.` +
       (warnings.length ? ` WARNINGS: ${warnings.join(' | ')}.` : ' No warnings.') +
       ` ${CONFIRM_HINT}`,
@@ -458,11 +547,19 @@ export function confirmDraft(db: DB, p: Principal, id: string, opts: { allow_his
       if (!bill) throw new DraftError('the recurring bill no longer exists');
       // Someone posted (or skipped) this period since the proposal: the preview is stale.
       if (bill.nextDate !== b.nextDate) throw new DraftError(`the bill's next date moved from ${b.nextDate} to ${bill.nextDate} since the proposal; propose again`);
-      const r = postBill(db, b.billId, b);
+      const r = postBill(db, b.billId, { ...b, period: b.period ?? b.nextDate });
       if (!r.ok || !r.id) throw new DraftError(`refused at confirm: ${r.error ?? 'unknown error'}`);
+      // The split of a mortgage payment, the fund a debit buys and the accounts' kinds are read from the ledger as it is
+      // now, not from the draft. What comes out has to be what the preview showed.
+      const rows = postingRows(db, r.ids!);
+      if (moneyOf(rows) !== b.writes)
+        throw new DraftError(
+          `refused at confirm: the posting would now be ${inWords(rows)}, which is not what the proposal showed: something it is worked out from changed since, like an earlier payment, the loan's terms, an account or a category role. Nothing was written, propose it again`,
+        );
+      samePrice(fundPrice(db, r.id), b.priceSeen);
       // Only the first leg is tagged: deleting it unposts every leg (deleteEntry -> unpostBill).
       tag.run(batchId, r.id);
-      ids = (db.prepare('SELECT id FROM transactions WHERE from_bill = ? AND date = ? AND id >= ? ORDER BY id').all(b.billId, b.date, r.id) as Array<{ id: number }>).map((x) => x.id);
+      ids = r.ids!;
     } else if (isChangeKind(row.kind)) {
       // Trades and dividends are new rows (the head is tagged; deleting it removes
       // its pair). Edits and deletes change rows that exist: they are undone from a
@@ -488,7 +585,8 @@ export function confirmDraft(db: DB, p: Principal, id: string, opts: { allow_his
       throw new DraftError(`verify failed: the write would change the baselined balance of ${unexpected.join(', ')} (baseline ${post.asOf}); nothing was written`);
     verify = { status: post.status, asOf: post.asOf, changedAccounts: changed, preexisting: pre.diff.size };
     db.prepare('UPDATE agent_drafts SET outcome = ? WHERE id = ?').run(JSON.stringify({ batch: batchId, ids }), id);
-  })();
+    // Immediate: what is checked against the proposal here is what is then written, also with another writer about.
+  }).immediate();
   const preview = JSON.parse(row.preview) as { balances?: Array<{ id: number; name: string; currency: string; as_of: string }> };
   const balances = (preview.balances ?? []).map((a) => ({ ...a, balance: amt(cashBalances(db, a.as_of).get(a.id) ?? D.ZERO) }));
   return {
@@ -547,6 +645,21 @@ function batchJournal(db: DB, batchId: number): Journal | null {
   }
 }
 
+/**
+ * The deletions that took the last of a batch's entries off the ledger, and
+ * could bring them back. Undoing the batch now would delete nothing and close
+ * it, and close the way back with it (restoreJournal). Empty while the batch
+ * has entries left: those can always be deleted.
+ */
+function deletionsHolding(db: DB, batchId: number): number[] {
+  if (db.prepare('SELECT 1 FROM transactions WHERE import_batch = ?').get(batchId)) return [];
+  const later = db.prepare("SELECT id FROM import_batches WHERE kind = 'agent' AND undone_at IS NULL AND id > ? ORDER BY id").pluck().all(batchId) as number[];
+  return later.filter((id) => {
+    const j = batchJournal(db, id);
+    return j?.kind === 'delete' && j.before.transactions.some((r) => r.import_batch === batchId);
+  });
+}
+
 export function listAgentBatches(db: DB, p: Principal, limit = 20): ToolResult {
   const batches = agentBatches(db, p, Math.min(Math.max(1, limit), 100));
   return {
@@ -555,32 +668,57 @@ export function listAgentBatches(db: DB, p: Principal, limit = 20): ToolResult {
   };
 }
 
+/** Where a stored `bills` row stands. */
+const scheduleRow = (row: Record<string, unknown>) => standing({ date: String(row.next_date), left: row.number_of_payments as number | null });
+
 /** Undo one agent batch (same semantics as undoing a CSV import), then verify. */
 export function undoAgentBatch(db: DB, p: Principal | null, batchId: number): ToolResult {
-  const b = db.prepare("SELECT id, profile, undone_at FROM import_batches WHERE id = ? AND kind = 'agent'").get(batchId) as
-    | { id: number; profile: string | null; undone_at: string | null }
-    | undefined;
-  if (!b || (p && b.profile !== p.id)) throw new DraftError(`no agent batch ${batchId} written by this client`);
-  if (b.undone_at) throw new DraftError(`batch ${batchId} was already undone at ${b.undone_at}`);
-  const journal = batchJournal(db, batchId);
-  if (journal) {
-    let restored = 0;
-    db.transaction(() => {
-      restored = restoreJournal(db, journal);
+  // Immediate, with the batch read inside: of two undos one runs, and what the
+  // journal is compared with is what it then writes over, also with another writer about.
+  const done = db
+    .transaction(() => {
+      const b = db.prepare("SELECT profile, created_at, undone_at FROM import_batches WHERE id = ? AND kind = 'agent'").get(batchId) as
+        | { profile: string | null; created_at: string; undone_at: string | null }
+        | undefined;
+      if (!b || (p && b.profile !== p.id)) throw new DraftError(`no agent batch ${batchId} written by this client`);
+      if (b.undone_at) throw new DraftError(`batch ${batchId} was already undone at ${b.undone_at}`);
+      const journal = batchJournal(db, batchId);
+      if (!journal) {
+        const by = deletionsHolding(db, batchId);
+        if (by.length)
+          throw new DraftError(
+            `nothing of batch ${batchId} is left to undo: batch ${by.join(' and ')} deleted what it wrote. If it is wanted, undo batch ${by.join(' and ')} first, which brings it back; batch ${batchId} can be undone after that`,
+          );
+        // A posting: undoing it is also about its schedule.
+        const posted = db.prepare('SELECT id FROM transactions WHERE import_batch = ? AND from_bill IS NOT NULL ORDER BY id LIMIT 1').pluck().get(batchId) as number | undefined;
+        const plan = posted === undefined ? null : undoPlan(db, posted);
+        if (plan?.entriesOnly && !plan.problem) throw new DraftError(entriesOnlyError(plan));
+        const r = undoBatch(db, batchId);
+        if (!r.ok) throw new DraftError(r.error ?? 'undo failed');
+        return {
+          removed: r.removed ?? 0,
+          ...(plan ? { schedule: { bill_id: plan.billId, period: plan.period, before: standing(plan.now), after: standing(plan.backTo ?? plan.now) } } : {}),
+          was: `${r.removed ?? 0} entr${r.removed === 1 ? 'y' : 'ies'} removed${plan ? `; ${scheduleWords(plan)}` : ''}`,
+        };
+      }
+      const restored = restoreJournal(db, journal, b.created_at);
       db.prepare('UPDATE import_batches SET undone_at = ? WHERE id = ?').run(new Date().toISOString(), batchId);
-    })();
-    const v = baselineState(db);
-    return {
-      summary: `Batch ${batchId} undone: the ${journal.kind === 'edit' ? 'edited entry is back as it was' : 'deleted entries are back with their ids'} (${restored} row(s) restored). Verify: baseline ${v.status}.`,
-      data: { batch_id: batchId, removed: 0, restored, verify: { baseline: v.status, baseline_as_of: v.asOf, differences: [...v.diff.keys()] } },
-    };
-  }
-  const r = undoBatch(db, batchId);
-  if (!r.ok) throw new DraftError(r.error ?? 'undo failed');
+      const bill = journal.bill && { bill_id: journal.bill.id, before: scheduleRow(journal.bill.after), after: scheduleRow(journal.bill.before) };
+      return {
+        removed: 0,
+        restored,
+        ...(bill ? { schedule: bill } : {}),
+        was:
+          `the ${journal.kind === 'edit' ? 'edited entry is back as it was' : 'deleted entries are back with their ids'} (${restored} row(s) restored)` +
+          (bill ? `; recurring bill ${bill.bill_id} is at ${bill.after!.next_date} again` : ''),
+      };
+    })
+    .immediate();
+  const { was, ...counts } = done;
   const v = baselineState(db);
   return {
-    summary: `Batch ${batchId} undone: ${r.removed ?? 0} entr${r.removed === 1 ? 'y' : 'ies'} removed. Verify: baseline ${v.status}.`,
-    data: { batch_id: batchId, removed: r.removed ?? 0, verify: { baseline: v.status, baseline_as_of: v.asOf, differences: [...v.diff.keys()] } },
+    summary: `Batch ${batchId} undone: ${was}. Verify: baseline ${v.status}.`,
+    data: { batch_id: batchId, ...counts, verify: { baseline: v.status, baseline_as_of: v.asOf, differences: [...v.diff.keys()] } },
   };
 }
 

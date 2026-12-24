@@ -39,6 +39,7 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { saveAccount, deleteAccount } from './accounts.js';
 import { APP_ID_BASE, createCategory, payeeIdFor } from './entry.js';
+import { removeRows } from './entry-group.js';
 import { duplicatePool, takeDuplicate } from './csv-import.js';
 import { cashBalances, shareCounts } from './networth.js';
 import { baseCurrency } from './base-currency.js';
@@ -911,12 +912,22 @@ export interface BookBatch {
   journal: BookJournal | null;
 }
 
+/**
+ * The rows a batch's undo takes out: those it wrote, and those paired with one
+ * of them since. The transfer that paid for an imported buy, added when the buy
+ * was corrected, goes with it as it does when the buy is deleted
+ * (`deleteEntry`); left behind it would be money gone from the bank for a trade
+ * that is no longer there.
+ */
+const batchRows = (batch: string) => `SELECT id FROM transactions WHERE import_batch = ${batch}
+  UNION SELECT id FROM transactions WHERE pair_id IN (SELECT pair_id FROM transactions WHERE import_batch = ${batch})`;
+
 export function bookBatches(db: DB, limit = 20): BookBatch[] {
   return (
     db
       .prepare(
         `SELECT b.id, b.kind, b.created_at, b.file_name, b.rows, b.undone_at, b.mapping,
-                (SELECT COUNT(*) FROM transactions t WHERE t.import_batch = b.id) AS remaining
+                (SELECT COUNT(*) FROM (${batchRows('b.id')})) AS remaining
            FROM import_batches b WHERE b.kind IN ('qif', 'gnucash') ORDER BY b.id DESC LIMIT ?`,
       )
       .all(limit) as Array<{ id: number; kind: string; created_at: string; file_name: string | null; rows: number; undone_at: string | null; mapping: string | null; remaining: number }>
@@ -939,16 +950,17 @@ export function bookBatches(db: DB, limit = 20): BookBatch[] {
  * key says so), newest first. What is kept is reported.
  */
 export function undoBookBatch(db: DB, batchId: number): { ok: boolean; removed?: number; kept?: string[]; error?: string } {
-  const b = db.prepare("SELECT id, kind, undone_at, mapping FROM import_batches WHERE id = ? AND kind IN ('qif', 'gnucash')").get(batchId) as
-    | { id: number; kind: string; undone_at: string | null; mapping: string | null }
+  const b = db.prepare("SELECT mapping FROM import_batches WHERE id = ? AND kind IN ('qif', 'gnucash')").get(batchId) as
+    | { mapping: string | null }
     | undefined;
   if (!b) return { ok: false, error: t('找不到這批匯入') };
-  if (b.undone_at) return { ok: false, error: t('這批已經撤銷過了') };
   const j = b.mapping ? (JSON.parse(b.mapping) as BookJournal) : null;
   const kept: string[] = [];
   let removed = 0;
   try {
     db.transaction(() => {
+      const { undone_at: undone } = db.prepare('SELECT undone_at FROM import_batches WHERE id = ?').get(batchId) as { undone_at: string | null };
+      if (undone) throw new Error(t('這批已經撤銷過了'));
       for (const id of j?.openingBalances ? j.accounts : []) {
         const current = db.prepare('SELECT initial_balance FROM accounts WHERE id = ?').get(id) as { initial_balance: number } | undefined;
         if (!current) continue;
@@ -956,13 +968,9 @@ export function undoBookBatch(db: DB, batchId: number): { ok: boolean; removed?:
         if ((expected === undefined && current.initial_balance !== 0) || (expected !== undefined && current.initial_balance !== expected))
           throw new Error(t('期初餘額已修改或缺少原始紀錄，不能安全撤銷這批匯入'));
       }
-      const tx = (db.prepare('SELECT id FROM transactions WHERE import_batch = ?').all(batchId) as Array<{ id: number }>).map((r) => r.id);
-      for (const id of tx) {
-        db.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
-        db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(id);
-        db.prepare('DELETE FROM trades WHERE transaction_id = ?').run(id);
-      }
-      for (const id of tx) removed += db.prepare('DELETE FROM transactions WHERE id = ?').run(id).changes;
+      const tx = (db.prepare(batchRows('@batch')).all({ batch: batchId }) as Array<{ id: number }>).map((r) => r.id);
+      removeRows(db, tx);
+      removed = tx.length;
       if (j) {
         for (const [d, base, quote] of j.fx) db.prepare('DELETE FROM fx_rates WHERE date = ? AND base = ? AND quote = ?').run(d, base, quote);
         for (const [sid, d] of j.prices) db.prepare('DELETE FROM security_prices WHERE security_id = ? AND date = ?').run(sid, d);
@@ -996,7 +1004,7 @@ export function undoBookBatch(db: DB, batchId: number): { ok: boolean; removed?:
         for (const c of j.currencies) tryDelete(t('幣別 {code}', { code: c }), 'DELETE FROM currencies WHERE code = ?', c);
       }
       db.prepare('UPDATE import_batches SET undone_at = ? WHERE id = ?').run(new Date().toISOString(), batchId);
-    })();
+    }).immediate();
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

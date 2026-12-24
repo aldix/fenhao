@@ -91,13 +91,90 @@ From AceMoney: see [section 5](#5-importing-acemoney-csv-qif-gnucash).
 - **Amounts are integer minor units** in SQLite; arithmetic happens in `decimal.ts`
   (BigInt, 9 fractional digits). Share counts and prices are decimal strings.
 - `trades` rows hang off a transaction (`buy`, `sell`, `dividend`, `add_shares`,
-  `remove_shares`) and reference it by foreign key. **Delete trades before the transaction**
-  in every update and unpost path; the reverse order fails with
-  `FOREIGN KEY constraint failed`, and an entry that cannot be edited gets re-entered, which
-  is how duplicate postings are born.
+  `remove_shares`) and reference it by foreign key. **Delete trades before the transaction**;
+  the reverse order fails with `FOREIGN KEY constraint failed`. Every delete, unpost and undo
+  goes through `removeRows` (`entry-group.ts`), which knows what hangs on an entry.
 - `origin` is `acemoney` (imported) or `app`. App-created ids start at **1,000,000** for
   transactions and **900,000** for accounts, bills and categories, far above anything an
   import produces.
+
+### Groups, and correcting a recorded entry
+
+Much of what a user records is several rows: a buy and the transfer that paid for it, a coupon
+with its tax and its sweep to the bank, a mortgage payment with its principal and interest.
+`entry-group.ts` answers which rows are one act and what the act was, from the links written
+with them (`pair_id`, `coupon_postings`, and the list a recurring posting keeps of its rows,
+`bill_posting_rows`) and from the complete set of rows, trades, accounts and category roles.
+Recurring postings from before that list (migration 10) are found by `from_bill` + date and
+judged by what the rows hold, not by the class their account or the type their bill has now:
+both can have been changed since. Rows that could be what is left of a mortgage payment are
+refused as a group and never treated as entries of their own.
+`pair_id` may name any row of its group (older ledgers hold postings named after their last
+row). Nothing is guessed from rows that merely look alike.
+
+`edit-policy.ts` decides what may change on an entry, once, for the form (what it offers), the
+agent tools (what they propose) and the write (`addEntry` with an id, which reads the rule again
+inside its transaction):
+
+- **An edit says what changed.** A field left out, or sent back with the value it has, changes
+  nothing. Rows are updated in place, never deleted and re-inserted, so ids, links, tags,
+  cleared states, `to_state`, split memos, `import_batch` and `uid` stay. (An edit used to
+  rewrite the row and delete its pair: a memo on a coupon took the sweep to the bank away.)
+- **What may change follows from the group.** Payee and memo always may. A funded trade's cash
+  leg follows its price, fee and accounts, and keeps its own settlement date; a monthly fund
+  purchase takes the units the bank confirms while its debit stays; each leg of a mortgage
+  payment can be corrected to the statement, and the page shows what the three no longer
+  account for (`mortgageGap`). A dividend or coupon posting, a set of rows that cannot be told
+  apart and an entry in several categories keep their figures: they are deleted as a whole and
+  recorded again. A locked field sent anyway is refused with the reason, whoever sends it.
+- **A delete takes the whole act or nothing.** `deleteEntry` and `unpostBill` read the group
+  under the write lock and remove exactly its rows, whichever of them was given. A recurring
+  posting with a row missing, a row too many or a row linked to something else is refused
+  (`postingProblem`) and nothing changes: deleting part of a mortgage payment would leave the
+  rest on the loan with nothing paying for it. The reason names the rows that were found, and
+  the same day's principal and interest that carry no link to them; which of those belong to it
+  is not guessed. Undoing a batch takes all of its entries or none, so a refused undo leaves the
+  batch to be undone later. The question asked before a delete says how many rows go and what
+  the schedule does (`web/delete-button.ts`).
+- **A page deletes what it showed.** An id does not say what that was: a new entry takes the
+  highest id plus one, so the id of an entry just deleted can be another one's a moment later,
+  an expense's in the place of a posting. Every delete and undo button sends `deleteKey`, made
+  of the group's rows, categories and trades, and for a posting also of all that is said of its
+  schedule: where it stands, what it goes back to or why it stays, and whether the period can be
+  entered again. A page and an agent's preview promise that, and it can stop being so while no
+  row changes, as when the schedule is deleted. The key is compared under the write lock; with
+  another one, or none, nothing is deleted. Undoing a batch and the agent tools have read the
+  rows themselves; for a posting, a draft carries the key of its preview.
+- **A page is read at one moment.** It reads an entry for its list and again for the button, and
+  in between the id can become another entry's: the button of a row was then for an entry that
+  the page did not show. Every page, and every refused form that comes back, is made inside
+  `atOneMoment` (`memo.ts`), a read transaction. So a page never writes, and what `ledgerMemo`
+  keeps while one is made is kept for the ledger of that moment.
+- **A total is computed when its figures change, and only then.** Brokers round, so an imported
+  total can be a cent away from quantity × price ± fee. Inputs are compared as numbers
+  (`1,000.0` is `1000`), and while they stand, so do the stored total, its split and its cash leg.
+- **A number means what it was recorded as.** An amount is in its account's currency, so moving
+  an entry to an account in another one needs the amount for it. A trade's funding transfer is
+  written with one amount for both sides, so its bank has to be in the holding's currency
+  (`fundingError`, for new trades, copies and edits alike); money exchanged on the way is a
+  transfer of its own, with both amounts. A transfer with no `transfer_amount` has no received
+  amount on record: every balance counts nothing for it, the page says so, and it stays that way
+  until an amount is given. The sentence that marks a mortgage leg as an estimate is not part of
+  the memo a user edits (`splitLegMemo`): it goes only when the amount is corrected, because the
+  next month's interest is calibrated on the latest charge without it.
+- **Some rows are known by their category's role**: a recurring payout, a dividend with its
+  trade, a row on a loan account. Theirs can change to another category with the same role.
+- **A refused save answers 422 with the form as it was typed** (not cached, nothing in the URL).
+  An edit of an entry that is gone, or changed since the page was opened (`rev`), writes nothing
+  and never becomes a new entry. A category that does not exist can be created by a second
+  button of the same form, in the same transaction as the save. The page script fills in
+  remembered accounts only on new entries.
+
+`scripts/check-edits.ts` (corrections), `scripts/check-postings.ts` (deleting and undoing
+recurring postings), `scripts/check-deletes.ts` (delete buttons of pages left open, or overtaken
+while they were made) and `scripts/check-schedules.ts` (what an undo does to the schedule,
+section 11) hold this to every column of every table, for each kind of entry, in both languages,
+through the form, its script and the agent tools.
 
 ### Opening balances and first use
 
@@ -265,18 +342,81 @@ also reconciles every balance against it, which proves the migration.
 You can keep using AceMoney for a while and re-run the import. What protects the app's own
 work:
 
+- **All or nothing.** `npm run seed` is one transaction, from the first cleared row to the last
+  seed file. The clearing used to be committed first, so a failure after it (a schedule with a
+  posting, below) left the ledger without a single imported entry.
 - **Upserts, not delete-and-rebuild**, for accounts, categories, payees and banks; otherwise
-  the foreign keys of app entries break. Only `origin='acemoney'` transactions are cleared
-  and re-inserted.
+  the foreign keys of app entries break. Only `origin='acemoney'` transactions and schedules
+  are cleared and re-inserted.
 - **Adoption.** Editing an imported transaction sets `origin='app'`, `adopted=1` and keeps
-  its `uid`. The import skips uids that are already present. `verify` still counts adopted
-  rows on the AceMoney side, so recategorising keeps the reconciliation green, while changing
+  its `uid`. The import passes over the entry of the file that has that uid. `verify` still counts
+  adopted rows on the AceMoney side, so recategorising keeps the reconciliation green, while changing
   an amount turns it red (correctly: the ledger now differs from the export).
-- **Adopted rows with trades.** The import deletes trades only for `origin='acemoney'`, so it
-  must also skip the trades and tags of adopted transactions, or re-inserting them hits the
-  primary key and **aborts the whole import**. Editing any stock trade is enough to trigger it.
+- **Schedules.** An imported schedule that was posted, edited, skipped or set by a card
+  statement in the app is the app's from then on: `origin='app'`, `uid` kept, and the import
+  passes over it and its template. A posting refers to the `bills` row by id, and the file
+  would bring back the old amount and dates already paid. The import works this out itself from
+  what a posting (also an undone one), a skip and an edit leave behind; an amount or a skip set by
+  a card statement marks the schedule at once (`takeOver`). Templates are never `adopted=1`:
+  they all share one uid in the file, and go with their schedule, by its uid. `saveBill` updates the
+  template where it stands, so the tags it was imported with stay; the form does not show them.
+- **Tags and trades go with their entry.** They are written only for the entries that the run
+  inserts. An adopted one still has its own (`origin='acemoney'` rows alone are cleared), and one
+  deleted in the app has no row to put them on; writing them anyway hits the primary key or a
+  foreign key and **aborts the whole import**. Editing or deleting any stock trade was enough.
+- **The uid says which entry it is, its number does not.** `tools/convert.py` counts the entries
+  of the file, so one added or deleted in AceMoney moves those that follow. What was edited here
+  stays under its number, and so does the template of a schedule that is the app's. Every other
+  entry of the file is given one before anything is written (`numbersFor` in `import-numbers.ts`):
+  the one that the last import gave it, for a new one that of the file, or the next one after all
+  others when that is in use. Also in use is the number of what an agent deleted or changed, until
+  that is undone (`CAN_RETURN`): the row comes back under it. An entry is written with its split, its
+  tags and its trade, and a template goes to its schedule under the number that one has here.
+  Schedules get their numbers in the same way. What has no uid of its own is known by all that it says;
+  of two that say the same, one is as good as the other.
+- **Which of a day's trades came first goes by the number as well.** A sale takes its units out at
+  the average cost of what came before it (`heldCost`), so a sale that gets past a buy, or a buy past a
+  sale, changes the cost of what is left, with the cash and the units as they were. Before all of the
+  above, the trades of one day, account and security are therefore numbered in the order of the file, and
+  on the right side of those that stay. The file says which side that is, or, when it does not have the
+  one that stays on that day, the numbers that the two had here so far. Where neither does, the file is
+  refused, for example with a new sale on the day to which a buy was moved here. It is refused too when
+  that side has no number left, also after others have given up theirs. Both messages say what to do.
+  Trades that all put units in may change places; what was recorded here comes after the file's. A trade
+  that an agent deleted or moved to another day comes back under the number it had, when that is undone.
+  If there was an import since, `misplaced` (`mcp/changes.ts`) compares its side of the others of that day
+  with what the journal says it was (`beside`), and refuses where that is another one or nothing says it.
+- **Only a uid that nothing else has says so.** Before anything is cleared, `passedOver` looks up in
+  the file what was edited, posted or deleted here, and refuses the file where the answer is not
+  certain: the uid is missing, empty, or the zeros that all templates have; it is there twice in the
+  file; or an entry of the last import that nobody touched has it too, so that the one in the file
+  may be that one. A file in which nothing was changed is refused as well, for nothing in it says
+  so. A ledger with such an edit or deletion therefore takes no AceMoney file any more. What was not
+  changed here needs no uid. The entry form, the 週期收支 pages and the agent tools say what it costs
+  before one without a uid is changed (`namelessBills` for schedules); a card statement that sets the
+  amount of such a schedule does not ask. The refusals are `ImportRefused`, which the command line
+  prints without a stack.
+- **Numbers from `APP_ID_BASE` (1,000,000) on are the app's**, and a file with an entry there is
+  refused. Earlier versions took one. An entry of it that was edited here is still the file's:
+  `isImported` goes by what a row is, not by its number alone. Schedules made here begin at
+  `APP_BILL_BASE` (900,000), and the numbers of the file's are those that AceMoney gave them. One with
+  such a number and no uid would pass for one made here (`isImportedBill`) as soon as it was changed
+  here, and come back after it was deleted, so a file that has one is refused, whoever imported it
+  before. With a uid of its own it is taken, under a lower number.
 - **Tombstones.** Deleting an imported row records its uid in `deleted_imports`; the import
-  skips it from then on. Rows without a uid cannot be deleted (nothing to remember them by).
+  skips it from then on. `deleteEntry` does so for every imported row that goes (`isImported`),
+  also an adopted one, and whichever row was picked: a trade is remembered when it is deleted by
+  the cash leg it was given here. Every deletion has a record of its own (`rememberDeletion`,
+  migration 11), also of a uid that has one already, and an agent's undo takes out the one its
+  journal names: with one record to a uid, as it was before, the undo of one deletion brought back
+  what another had deleted. A record does not say whether it was an entry or a schedule, so both are
+  looked up. An imported entry without a uid of its own is not deleted here as long as it is as it was
+  imported: the file can still be taken then, and nothing would keep the entry from coming back. Once
+  it was edited here no file is taken any more, so it can go, and its record, which has no uid either,
+  keeps it so. A schedule without one can always go: its `bills` row stays behind as the app's, without
+  a template, and has the next file refused. Earlier versions left no record of an entry that had been
+  edited first. Which ones is not guessed at: such an entry comes back with the next import, and
+  deleted again it stays away.
 - **Account overrides.** `accounts.name_overridden`, `class_overridden`, `closed_overridden`
   make the upsert skip that column. Currency is never editable: every transaction depends on it.
 - **Categories merge by full path** onto the starter tree from `init`, so init-then-import
@@ -286,8 +426,12 @@ work:
   of 債券/證券). Existing categories keep their roles, so a role removed in the app is not
   put back by the next import.
 - **`corrections.ts` only fills blanks.** It writes the `dividend` role's category onto
-  imported payouts that have none (the security is known from the `dividend` trade). An earlier
-  version also overwrote existing categories and destroyed deliberate ones; it now never
+  payouts that have none (the security is known from the `dividend` trade), and adopts those that
+  were imported. Those without a uid of their own stay the file's, or the next one would be refused for
+  what nobody changed: they are written anew with every import and filed again right after it. Earlier versions marked payouts recorded here as adopted too. `isImported` tells
+  those by all that they are: a number of the app's, no uid, income, and no batch of another import.
+  They leave no record when they are deleted and hold no import up. Any other adopted row without a
+  uid counts as the file's. An earlier version also overwrote existing categories and destroyed deliberate ones; it now never
   touches a category that is set.
 
 ### Generic CSV import
@@ -321,8 +465,8 @@ preview, commit:
   or nothing), creates payees by exact name (ids from 900,000, like app categories), and
   creates categories only when asked (`createCategory`, two levels). Each row gets
   `transactions.import_batch`; `import_batches` keeps the file name, profile and mapping.
-  **Editing a row keeps its batch** (`addEntry` carries the column through the rewrite), so
-  undo removes corrected rows too.
+  **Editing a row keeps its batch** (an edit updates the row in place), so undo removes
+  corrected rows too.
 - **Undo** deletes the batch's remaining rows through `deleteEntry` (dependents first) and
   stamps `undone_at`. Payees and categories it created stay.
 - **Profiles** are rows in `csv_profiles` (name -> mapping JSON, including the account),
@@ -427,7 +571,8 @@ the CLI `npm run import -- --format qif|gnucash FILE [--dry-run]`.
   skipped list with a reason and their balance effect; things that carry no money (memorized
   and scheduled transactions, classes, budgets, value-only realised-gain splits, prices that
   match no holding) are listed as notes.
-- **Undo** deletes the batch's rows (dependents first), its prices and FX rows, then the
+- **Undo** deletes the batch's rows and those paired with them since, such as the funding
+  transfer added to an imported buy (dependents first), its prices and FX rows, then the
   accounts, categories, payees, securities and currencies it created, newest first, each only
   if no foreign key still points at it; what is kept is reported. `npm test` checks that undo
   restores every table byte for byte.
@@ -721,10 +866,26 @@ investment card and the portfolio's income column all use it.
 `recurring.ts`, page `/recurring`.
 
 - **Nothing posts itself.** Due bills appear as "to post", the amount is editable (utility
-  bills vary), and posting writes real entries and advances `next_date`. `next_date` is the
-  duplicate guard: one period cannot be posted twice. Bills appear `DUE_LOOKAHEAD_DAYS` (3)
-  before their date, because on the due day an interbank transfer may already be too late.
-  Overdue bills stay until posted.
+  bills vary), and posting writes real entries, moves `next_date` on and uses one of the
+  payments left. Bills appear `DUE_LOOKAHEAD_DAYS` (3) before their date, because on the due
+  day an interbank transfer may already be too late. Overdue bills stay until posted or
+  skipped; a skipped period uses a payment too.
+- **Each period is posted or skipped once.** Its record (`bill_postings`, migration 10) is
+  written in the transaction that writes the entries: the date it was scheduled for (`period`;
+  the entry keeps the day it was paid), the rows it wrote and what each is, and the schedule's
+  date, payments left and frequency before and after. `bills` and `transactions` got no new
+  column, because agent journals compare their rows whole. `postBill`, `skipBill` and the
+  schedule's form check under the write lock that the schedule still is what the caller saw
+  (`Seen`: the period and `billRev`, which every form and draft carries), so a page sent twice
+  or from a second window writes nothing. A posting is also refused when no payment is left,
+  when the period has an entry already, and when the bill has another posting on that day.
+  Without a `period` only the next date is accepted: a payment can be early or late, and the
+  day alone does not say which one it was.
+- **A figure in one currency is not a figure in another.** A bill denominated in CNY on a TWD
+  card, or a transfer between currencies saved without the amount that arrives, has nothing to
+  post as it stands (`plannedFigures`): the form asks for it, and `postBill` refuses rather than
+  take it 1:1. Where the two sides of a transfer differ within one currency (a fee on the way),
+  changing one asks for the other.
 - **Buckets follow where the money goes**, not the transaction type: fixed income, fixed
   expense, loan repayment (transfer into a loan or card), regular investing (transfer into an
   investment account), and moves between your own cash accounts (not counted). The page's net
@@ -755,16 +916,56 @@ investment card and the portfolio's income column all use it.
   again on write produces a phantom loan balance.
 - **Fund 定期定額 (regular investment) posts two legs** when the target is an investment
   account and quantity/price/fee are filled: the debit and the in-account buy with its trade.
-  Left blank, only the debit is written. The buy (`qty × price + fee`) may legitimately
-  **exceed** the debit, because the account carries rolling cash residue; the guard only
-  rejects more than three times the debit (a slipped decimal). Using the entry form to add
+  All of them left blank, only the debit is written. With only some of them, a fee alone
+  included, or with a price confirmed and no buy left in the form, nothing is written and the
+  form comes back as it was typed: posted without its buy, the payment would look complete.
+  Figures of a buy for a schedule that pays into no investment account are refused too. The
+  buy (`qty × price + fee`) may legitimately
+  **exceed** what arrived, because the account carries rolling cash residue; the guard only
+  rejects more than three times that (a slipped decimal), when posting and when the buy is
+  corrected later. It is the received amount, in the buy's own currency: what was sent can be
+  in another one, or before a fee. Where an old debit has none on record, the buy keeps its
+  figures and its page says how to record it again. Using the entry form to add
   the buy leg instead would create a second funding transfer; the form warns when the account
   already holds cash.
-- **Unposting** deletes the whole posting (all legs) and steps `next_date` back only when it
-  was the latest posting of that bill.
+- **The price of a fund buy entered by hand is compared with the fund's last quote**
+  (`fund-price.ts`). Units and price the wrong way round, or another fund's figures, leave the
+  total, the limit above and every cash balance right; only the holding is wrong. Below half or
+  above twice the quote, the form comes back with both prices, their dates and the quote's
+  source, and nothing is written until that comparison is confirmed. It is a heuristic: two
+  funds with similar prices pass it.
+  - It covers the entry form (also a correction, when it changes the buy itself), the posting
+    of a recurring purchase and the agent's proposals. Imports, stocks and sells are not
+    asked about, nothing on record is looked for, and no quote is fetched.
+  - The quote is the last one above zero of that fund, on or before the day of the buy. With
+    none, or one in another currency than the account's, the buy is saved and the page says
+    that its price was not checked.
+  - `askingFundPrice` does the write and looks at the buy as it was stored, in the same
+    transaction, and takes all of it back when there is something to ask. The confirmation
+    (`key`) covers the figures, accounts, amounts, date, period and quote, and the buys like it
+    on record, so it is good for one entry.
+- **Undoing a posting** deletes all of its rows, or refuses when they are not all there
+  (section 3, "Groups"). The schedule goes back to exactly what the record says it was, payments
+  left included (also from 0 to 1), when nothing has used it since and its date, payments and
+  frequency are still what the posting left. After a later posting, a skip, an edit or a
+  deletion it stays as it is: none of those is undone along the way. `undoPlan` answers this for
+  the undo itself, for every page and preview that says so beforehand, and as a `key` those send
+  back, so an undo does what was shown or nothing.
+- **A period undone after the schedule had moved on can be posted again** (`undonePeriods`,
+  「可以補過帳的期數」). It was paid for once, so the new posting uses no payment and moves no
+  date, also when none is left. It is chosen by the record of the undone one (`replaces`), never
+  by a date close to it, and a skipped period is not offered.
+- **Postings from before there were records** never move the schedule, and no period or count is
+  worked out for them. An older one is deleted and the schedule stays. The latest one may have
+  moved it, from where is not known, so its undo is refused; its edit page offers to delete the
+  entries alone, with the rows and the date the schedule stays at (`entriesOnly`, `entries_only`
+  for agents).
 - **`occurrences()` is the only expansion of a schedule.** An older copy treated every
   non-monthly bill as one-off, so a weekly bill counted once in a 45-day forecast.
 - **AceMoney's `NumberOfPayments = 0` means "no end"**; Fenhao's is `NULL`. Translated at import.
+  In Fenhao 0 is a schedule that is over: nothing is due, and saving its form again leaves it so.
+- **The number of a deleted schedule is not used again** (`meta.last_deleted_bill`): the journal
+  of a deleted posting names its bill, and must not find another one there.
 
 ### Top-up warnings and the actions inbox
 
@@ -803,9 +1004,10 @@ automatically: what counts as one-off is the user's call.
 - Ex-dates over 120 days old with no receipt are `unmatched`, not "outstanding": that old, it
   was probably booked elsewhere.
 - **Posting a dividend** (`postDividend`) writes gross income with a `dividend` trade on the
-  holding account, the fee as its own expense, and the net transfer to the bank. The fee
-  stays a separate row because Taiwan's supplementary health-insurance premium (2.11% on a
-  single payment over 20,000) would otherwise hide inside an understated dividend. Stock
+  holding account, the fee as its own expense, and the net transfer to the bank, which has to
+  be in the holding's currency. The fee stays a separate row because Taiwan's supplementary
+  health-insurance premium (2.11% on a single payment over 20,000) would otherwise hide inside
+  an understated dividend. Stock
   dividends add an `add_shares` trade at cost 0. The income row *is* the receipt record; no
   separate flag.
 
@@ -903,7 +1105,8 @@ The seed files remain an **import path**, run by `npm run init`, `npm run seed` 
   and are never touched by a seed.
 - `loans.json` and `pension.json`, when present, are the whole list of their non-adopted
   rows (a loan dropped from the file is removed); property, insurance and bond seeds
-  upsert. A missing file seeds nothing and removes nothing.
+  upsert. A missing file seeds nothing and removes nothing. A bond price fetched since the
+  file's date is kept, together with its date, yield and source.
 - Pension statements were read from the file on every request; migration 2 copies the file
   into `pension_statements` once, so an upgraded ledger keeps its values without a re-seed.
 - `insurance.json`'s `adjustmentIds` (ledger rows that only force a balance) stay in the
@@ -1202,8 +1405,8 @@ export). `SCHEMA_VERSION` is the last migration's version and is the one number 
 |---|---|
 | Foundation | `decimal.ts`, `db.ts`, `migrations.ts` (+ `migrations/*.sql`), `paths.ts`, `seedfile.ts`, `offline.ts`, `init.ts`, `base-currency.ts` |
 | UI language | `i18n/index.ts` (`t`, `tn`, `tc`, `N_`, request locale), `i18n/catalog.ts`, `i18n/en/*.json`, `locale.ts` (`meta.ui_locale`), `../scripts/i18n.ts` |
-| Entry and editing | `entry.ts`, `accounts.ts`, `securities.ts`, `search.ts` |
-| Import | `seed.ts`, `import-ledger.ts`, `corrections.ts`, `brokers.ts` (SinoPac PDFs), `csv-import.ts`, `book-import.ts` + `book-file.ts` + `qif.ts` + `gnucash.ts` + `xml.ts` (QIF / GnuCash), `statements/*.ts` + `statement-import.ts` + `pdf.ts` (card statements), `../tools/*.py` |
+| Entry and editing | `entry.ts`, `entry-group.ts` (rows that are one act), `edit-policy.ts` (what may change, and the change), `fund-price.ts` (a fund buy against the fund's quote), `accounts.ts`, `securities.ts`, `search.ts` |
+| Import | `seed.ts`, `import-ledger.ts`, `import-numbers.ts`, `corrections.ts`, `brokers.ts` (SinoPac PDFs), `csv-import.ts`, `book-import.ts` + `book-file.ts` + `qif.ts` + `gnucash.ts` + `xml.ts` (QIF / GnuCash), `statements/*.ts` + `statement-import.ts` + `pdf.ts` (card statements), `../tools/*.py` |
 | Quotes and FX | `market.ts`, `refresh.ts`, `history.ts`, `manual-prices.ts`, `rates.ts`, `h10.ts`, `unzip.ts` |
 | Balance sheet | `networth.ts`, `curve.ts`, `allocation.ts`, `movers.ts`, `xray.ts`, `anomalies.ts` |
 | Investments | `performance.ts`, `attribution.ts`, `income.ts`, `dividends.ts`, `bonds.ts`, `coupons.ts`, `structured.ts`, `risk.ts`, `carry.ts` |

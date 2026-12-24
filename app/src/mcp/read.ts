@@ -23,7 +23,7 @@ import { lastChange } from '../web/change.js';
 import { holdingDetails } from '../performance.js';
 import { buildReport } from '../report.js';
 import { bondCouponForecast, forecastByMonth, incomeForecast, incomeReceived, sumBase, unconvertedCurrencies } from '../income.js';
-import { duePosts } from '../recurring.js';
+import { duePosts, undonePeriods } from '../recurring.js';
 import { forecastGaps, shortfalls } from '../actions.js';
 import { ledgerHealth as computeHealth } from '../health.js';
 import { checkAssertions, type AssertionCheck } from '../assertions.js';
@@ -473,16 +473,19 @@ export function recurringDue(db: DB, args: { days?: number }): ToolResult {
     days: d.days,
     overdue: d.days < 0,
     periods_due: d.periodsDue,
+    payments_left: d.bill.numberOfPayments,
     maybe_already_recorded: d.maybeAlreadyRecorded
       ? { id: d.maybeAlreadyRecorded.id, date: d.maybeAlreadyRecorded.date, amount: amt(d.maybeAlreadyRecorded.amount), count: d.maybeAlreadyRecorded.count }
       : null,
   }));
   const overdue = items.filter((i) => i.overdue).length;
+  const undone = undonePeriods(db).map((u) => ({ bill_id: u.bill.id, description: u.bill.comment ?? u.bill.target, period: u.period, undone_at: u.undoneAt }));
   return {
     summary:
       `${items.length} recurring item(s) due within ${days} day(s)${overdue ? `, ${overdue} overdue` : ''}. Nothing posts by itself;` +
-      ` posting writes the entries (propose_bill_post, then confirm_draft after the user agrees).`,
-    data: { days, items },
+      ` posting writes the entries (propose_bill_post, then confirm_draft after the user agrees).` +
+      (undone.length ? ` ${undone.length} earlier payment(s) were posted and undone; each can be posted again without using a payment (undone_periods).` : ''),
+    data: { days, items, undone_periods: undone },
   };
 }
 

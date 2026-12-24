@@ -615,17 +615,21 @@ export function postDividend(db: DB, input: PostDividendInput): PostDividendResu
 
   const holding = db
     .prepare(
-      `SELECT a.id, a.name FROM accounts a
+      `SELECT a.id, a.name, a.currency FROM accounts a
         WHERE a.id = (SELECT tx.account_id FROM trades tr JOIN transactions tx ON tx.id = tr.transaction_id
                        WHERE tr.security_id = ? ORDER BY tx.date DESC LIMIT 1)`,
     )
-    .get(input.securityId) as { id: number; name: string } | undefined;
+    .get(input.securityId) as { id: number; name: string; currency: string } | undefined;
   if (!holding) return { ok: false, error: t('找不到這檔證券的持有帳戶') };
 
-  const bank = db.prepare('SELECT id, name FROM accounts WHERE id = ?').get(input.toAccountId) as
-    | { id: number; name: string }
+  const bank = db.prepare('SELECT id, name, currency FROM accounts WHERE id = ?').get(input.toAccountId) as
+    | { id: number; name: string; currency: string }
     | undefined;
   if (!bank) return { ok: false, error: t('找不到要匯入的銀行帳戶') };
+  // The payment is written with one amount on both sides. Into another currency
+  // that would be an exchange rate of 1, which nobody gave (as for a coupon).
+  if (gross > fee && bank.currency !== holding.currency)
+    return { ok: false, error: t('配息是 {a}，匯入帳戶是 {b} —— 請選同幣別的帳戶', { a: holding.currency, b: bank.currency }) };
 
   // Missing data is not zero: an uncategorised dividend would be counted as
   // income nowhere, so posting without the role is refused.

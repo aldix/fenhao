@@ -10,7 +10,9 @@
  * other choice here would put a subtle bug into every balance.
  */
 import type { DB } from './db.js';
-import { unpostBill } from './recurring.js';
+import { editEntry, type EntryEdit } from './edit-policy.js';
+import { entryGroup, fromBill, groupKey, isImported, rememberDeletion, removeRows } from './entry-group.js';
+import { ownUid, undoPlan, unpostBill, type UndoChoice } from './recurring.js';
 import * as D from './decimal.js';
 import { N_, listSep, t, tn } from './i18n/index.js';
 
@@ -44,6 +46,10 @@ export const TRADE_KINDS: Record<
  */
 export const TRADE_ACCOUNT_CLASSES = ['equity', 'fund', 'bond', 'structured'] as const;
 
+export function isTradeAccount(assetClass: string | null | undefined): boolean {
+  return (TRADE_ACCOUNT_CLASSES as readonly string[]).includes(assetClass ?? '');
+}
+
 export interface TradeInput {
   tradeType: string;
   securityId: number;
@@ -62,8 +68,8 @@ export interface TradeInput {
 }
 
 export interface EntryInput {
-  /** Set when editing an existing app-entered row. */
-  id?: number | null;
+  /** Never on a new entry. An edit is an EntryEdit (edit-policy.ts), which has one. */
+  id?: null;
   date: string;
   type: 'income' | 'expense' | 'transfer';
   accountId: number;
@@ -82,12 +88,25 @@ export interface EntryResult {
   ok: boolean;
   id?: number;
   error?: string;
+  /** An edit refused because the entry changed after the user opened it. */
+  stale?: true;
+  /** Of a deletion: the records it put into `deleted_imports`. An undo of it takes out these and no others. */
+  remembered?: number[];
 }
 
-function toMinor(v: string): bigint {
-  const d = D.parse(v.replace(/[, ]/g, ''));
-  return D.toMinor(d);
+/** What a failed write says. The ledger is as it was; the database's own words go to the log. */
+export function writeError(e: unknown, deleting = false): string {
+  const code = String((e as { code?: unknown } | null)?.code ?? '');
+  if (code.startsWith('SQLITE_BUSY')) return t('另一個程式正在寫入帳本，這次沒有存檔。請過一會兒再試。');
+  if (code === 'SQLITE_CONSTRAINT_FOREIGNKEY' && !deleting) return t('這筆用到的帳戶、標的、分類或收付款人已經不存在，這次沒有存檔。');
+  console.error(e);
+  return t('寫入失敗，這次沒有存檔。');
 }
+
+/** What was typed in a number field, without its separators. */
+export const typedNumber = (v: string | null | undefined): string => (v ?? '').replace(/[, ]/g, '');
+const isNumber = (v: string): boolean => /^\d+(\.\d+)?$/.test(v);
+export const typedMinor = (v: string | null | undefined): bigint => D.toMinor(D.parse(typedNumber(v)));
 
 /** Amount implied by a trade, positive magnitude. Null when it must be typed. */
 export function tradeAmount(t: TradeInput): D.Dec | null {
@@ -95,39 +114,81 @@ export function tradeAmount(t: TradeInput): D.Dec | null {
   if (!kind) return null;
   if (kind.sign === 0) return D.ZERO;
   if (!kind.amountFromQty) return null;
-  const qty = D.parse((t.quantity ?? '0').replace(/[, ]/g, ''));
-  const px = D.parse((t.price ?? '0').replace(/[, ]/g, ''));
-  const fee = D.parse((t.commission ?? '0').replace(/[, ]/g, ''));
+  const qty = D.parse(typedNumber(t.quantity));
+  const px = D.parse(typedNumber(t.price));
+  const fee = D.parse(typedNumber(t.commission));
   const gross = D.mul(qty, px);
   // A buy pays the commission on top; a sell has it deducted from the proceeds.
   return kind.txType === 'expense' ? gross + fee : gross - fee;
 }
 
+// The checks of one field each: a new entry runs them all, an edit only those of the fields it changes.
+
+export function dateError(date: string): string | null {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? null : t('日期格式須為 YYYY-MM-DD');
+}
+
+export function amountError(v: string | null | undefined): string | null {
+  const raw = typedNumber(v);
+  if (!/^-?\d+(\.\d+)?$/.test(raw)) return t('金額必須是數字');
+  return Number(raw) <= 0 ? t('金額必須大於 0') : null;
+}
+
+export function tradeError(trade: TradeInput, type: EntryInput['type']): string | null {
+  const kind = TRADE_KINDS[trade.tradeType];
+  if (!kind) return t('投資交易類型不正確');
+  if (!trade.securityId) return t('請選擇標的');
+  if (kind.needsQty && !isNumber(typedNumber(trade.quantity))) return t('股數必須是數字');
+  if (kind.amountFromQty && !isNumber(typedNumber(trade.price))) return t('單價必須是數字');
+  if (trade.commission && !isNumber(typedNumber(trade.commission))) return t('手續費必須是數字');
+  if (type !== kind.txType) return kind.txType === 'expense' ? t('{kind}必須記成支出', { kind: t(kind.label) }) : t('{kind}必須記成收入', { kind: t(kind.label) });
+  // Zero-amount share movements are legitimate; everything else needs a value.
+  if (kind.sign !== 0 && tradeAmount(trade) === D.ZERO) return t('股數與單價不可都是 0');
+  return null;
+}
+
+export function transferError(accountId: number, toAccountId: number | null | undefined): string | null {
+  if (!toAccountId) return t('轉帳需要選擇轉入帳戶');
+  return toAccountId === accountId ? t('轉出與轉入不能是同一個帳戶') : null;
+}
+
+/**
+ * What a transfer adds to the account it goes to.
+ *
+ * "Blank = same amount" is a convenience that becomes data loss the moment the
+ * two sides are in different currencies. The edit form used to arrive here with
+ * an empty box on every cross-currency transfer, so re-saving one unchanged
+ * rewrote 850 CNY as 1,000 CNY. The form now prefills it; this refuses the
+ * shape outright so no other caller can reintroduce the same silent rewrite.
+ */
+export function transferReceives(
+  db: DB,
+  accountId: number,
+  toAccountId: number,
+  sent: bigint,
+  typed: string | null | undefined,
+): { minor: bigint } | { error: string } {
+  const raw = typedNumber(typed);
+  const cur = db
+    .prepare('SELECT (SELECT currency FROM accounts WHERE id = ?) AS a, (SELECT currency FROM accounts WHERE id = ?) AS b')
+    .get(accountId, toAccountId) as { a: string | null; b: string | null };
+  if (cur.a && cur.b && cur.a !== cur.b && (!isNumber(raw) || Number(raw) <= 0))
+    return { error: t('{a} 轉到 {b} 是跨幣別，「轉入金額」必須填實際入帳的 {b} 金額，不能留空', { a: cur.a, b: cur.b }) };
+  if (raw && !isNumber(raw)) return { error: t('「轉入金額」必須是數字，或留空') };
+  return { minor: raw ? typedMinor(raw) : sent };
+}
+
 export function validate(input: EntryInput): string | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) return t('日期格式須為 YYYY-MM-DD');
+  const date = dateError(input.date);
+  if (date) return date;
   if (!['income', 'expense', 'transfer'].includes(input.type)) return t('類型不正確');
   if (!input.accountId) return t('請選擇帳戶');
   if (input.trade) {
-    const kind = TRADE_KINDS[input.trade.tradeType];
-    if (!kind) return t('投資交易類型不正確');
-    if (!input.trade.securityId) return t('請選擇標的');
-    const num = (v: string | null | undefined) => /^\d+(\.\d+)?$/.test((v ?? '').replace(/[, ]/g, ''));
-    if (kind.needsQty && !num(input.trade.quantity)) return t('股數必須是數字');
-    if (kind.amountFromQty && !num(input.trade.price)) return t('單價必須是數字');
-    if (input.trade.commission && !num(input.trade.commission)) return t('手續費必須是數字');
-    if (input.type !== kind.txType) return kind.txType === 'expense' ? t('{kind}必須記成支出', { kind: t(kind.label) }) : t('{kind}必須記成收入', { kind: t(kind.label) });
-    // Zero-amount share movements are legitimate; everything else needs a value.
-    if (kind.sign !== 0 && tradeAmount(input.trade) === D.ZERO) return t('股數與單價不可都是 0');
-    return null;
+    // A dividend's amount is the one no figure implies: blank is missing, not zero.
+    const typed = TRADE_KINDS[input.trade.tradeType]?.sign !== 0 && !TRADE_KINDS[input.trade.tradeType]?.amountFromQty;
+    return tradeError(input.trade, input.type) ?? (typed ? amountError(input.amount) : null);
   }
-  const raw = (input.amount ?? '').replace(/[, ]/g, '');
-  if (!/^-?\d+(\.\d+)?$/.test(raw)) return t('金額必須是數字');
-  if (Number(raw) <= 0) return t('金額必須大於 0');
-  if (input.type === 'transfer') {
-    if (!input.toAccountId) return t('轉帳需要選擇轉入帳戶');
-    if (input.toAccountId === input.accountId) return t('轉出與轉入不能是同一個帳戶');
-  }
-  return null;
+  return amountError(input.amount) ?? (input.type === 'transfer' ? transferError(input.accountId, input.toAccountId) : null);
 }
 
 /**
@@ -151,14 +212,6 @@ export function resolveCategory(db: DB, name: string | null | undefined): { id: 
   };
 }
 
-/** The category a resolveCategory refusal names, or null when `error` is another refusal. */
-export function missingCategoryName(error: string): string | null {
-  const [pre = '', post = ''] = t('找不到分類「{name}」', { name: '\u0000' }).split('\u0000');
-  if (!error.startsWith(pre)) return null;
-  const end = error.indexOf(post, pre.length);
-  return end < 0 ? null : error.slice(pre.length, end);
-}
-
 /** Which way the cash moves for a trade with a funding account. */
 function fundingLeg(
   tradeType: string,
@@ -171,90 +224,94 @@ function fundingLeg(
     : { from: 'holding', to: 'funding' };  // sell or dividend: proceeds out
 }
 
-export function addEntry(db: DB, input: EntryInput): EntryResult {
+/**
+ * Why the cash of a trade cannot come from, or go to, this account. The transfer
+ * is written with the trade's total on both sides, which between currencies is an
+ * exchange rate of 1 that nobody gave. `way` is what to do instead.
+ */
+export function fundingError(
+  db: DB,
+  holding: number,
+  funding: number,
+  way = t('資金來源請選「不撥款」，再另外記一筆轉帳，兩邊都填實際的金額。'),
+): string | null {
+  if (holding === funding) return transferError(holding, funding);
+  const account = db.prepare('SELECT name, currency FROM accounts WHERE id = ?');
+  const [a, b] = [holding, funding].map((id) => account.get(id) as { name: string; currency: string } | undefined);
+  if (!a || !b) return t('找不到這個帳戶');
+  if (a.currency === b.currency) return null;
+  return t('「{holding}」和「{bank}」幣別不同（{a}、{b}），程式不知道換匯後的金額。', { holding: a.name, bank: b.name, a: a.currency, b: b.currency }) + way;
+}
+
+/** Write the transfer that moves a trade's cash, and pair the two rows. */
+export function writeFundingLeg(
+  db: DB,
+  a: { tradeId: number; tradeType: string; date: string; holding: number; funding: number; magnitude: bigint },
+): void {
+  const leg = fundingLeg(a.tradeType);
+  if (!leg || a.magnitude === 0n) return;
+  const nextId = db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM transactions').get() as { m: number };
+  const legId = Math.max(APP_ID_BASE, nextId.m + 1);
+  db.prepare(
+    `INSERT INTO transactions
+       (id, uid, date, type, amount, transfer_amount, comment, account_id, state,
+        to_account_id, to_state, payee_id, bill_id, origin, pair_id)
+     VALUES (?, NULL, ?, 'transfer', ?, ?, ?, ?, 'uncleared', ?, 'uncleared', NULL, NULL, 'app', ?)`,
+  ).run(
+    legId,
+    a.date,
+    Number(a.magnitude),
+    Number(a.magnitude),
+    leg.from === 'funding' ? t('買進撥款') : t('賣出/配息入帳'),
+    leg.from === 'funding' ? a.funding : a.holding,
+    leg.to === 'funding' ? a.funding : a.holding,
+    a.tradeId,
+  );
+  // The trade row points at itself so both legs share one pair id.
+  db.prepare('UPDATE transactions SET pair_id = ? WHERE id = ?').run(a.tradeId, a.tradeId);
+}
+
+/**
+ * Record an entry; with an `id`, correct the one that has it (edit-policy.ts),
+ * which never creates one.
+ */
+export function addEntry(db: DB, input: EntryInput | EntryEdit): EntryResult {
+  if (input.id !== undefined && input.id !== null) return editEntry(db, input as EntryEdit);
+  return createEntry(db, input as EntryInput);
+}
+
+function createEntry(db: DB, input: EntryInput): EntryResult {
   const err = validate(input);
   if (err) return { ok: false, error: err };
 
-  // "Blank = same amount" is a convenience that becomes data loss the moment the
-  // two sides are in different currencies. The edit form used to arrive here with
-  // an empty box on every cross-currency transfer, so re-saving one unchanged
-  // rewrote 850 CNY as 1,000 CNY. The form now prefills it; this refuses the
-  // shape outright so no other caller can reintroduce the same silent rewrite.
-  if (input.type === 'transfer' && input.toAccountId && !input.trade) {
-    const cur = db
-      .prepare('SELECT (SELECT currency FROM accounts WHERE id = ?) AS a, (SELECT currency FROM accounts WHERE id = ?) AS b')
-      .get(input.accountId, input.toAccountId) as { a: string | null; b: string | null };
-    if (cur.a && cur.b && cur.a !== cur.b) {
-      const raw = (input.transferAmount ?? '').replace(/[, ]/g, '');
-      if (!/^\d+(\.\d+)?$/.test(raw) || Number(raw) <= 0) {
-        return { ok: false, error: t('{a} 轉到 {b} 是跨幣別，「轉入金額」必須填實際入帳的 {b} 金額，不能留空', { a: cur.a, b: cur.b }) };
-      }
-    }
-  }
-
   // A trade's amount is arithmetic, not something to type twice and get wrong.
   const derived = input.trade ? tradeAmount(input.trade) : null;
-  const magnitude = derived !== null ? D.toMinor(derived) : toMinor(input.amount);
+  const magnitude = derived !== null ? D.toMinor(derived) : typedMinor(input.amount);
   // Expense is stored negative; income and the outgoing leg of a transfer are
   // stored positive, exactly as the AceMoney import writes them.
   const amount = input.type === 'expense' ? -magnitude : magnitude;
-  const transferAmount =
-    input.type === 'transfer'
-      ? input.transferAmount && input.transferAmount.trim()
-        ? toMinor(input.transferAmount)
-        : magnitude
-      : null;
-
-  let id: number;
-  // Editing an imported row *adopts* it: origin flips to 'app' so the next
-  // import leaves it alone, but the AceMoney `uid` is kept so the import can
-  // recognise the row it must skip, and `adopted` keeps it inside `verify`'s
-  // reconciliation. Refusing the edit outright, as the first version did, meant
-  // a mis-categorised 2019 entry could only be fixed in AceMoney.
-  let uid: string | null = null;
-  let adopted = 0;
-  let importBatch: number | null = null;
-  if (input.id) {
-    const row = db
-      .prepare('SELECT origin, uid, adopted, bill_id, import_batch FROM transactions WHERE id = ?')
-      .get(input.id) as
-      | { origin: string; uid: string | null; adopted: number; bill_id: number | null; import_batch: number | null }
-      | undefined;
-    if (!row) return { ok: false, error: t('找不到這筆交易') };
-    if (row.bill_id !== null) return { ok: false, error: t('這是週期收支的樣板，請到「週期收支」頁修改') };
-    uid = row.uid;
-    // Editing a CSV-imported row keeps it in its batch, so undoing the import
-    // still removes it rather than leaving one corrected straggler behind.
-    importBatch = row.import_batch;
-    adopted = row.origin === 'app' ? row.adopted : 1;
-    id = input.id;
-  } else {
-    const next = db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM transactions').get() as { m: number };
-    id = Math.max(APP_ID_BASE, next.m + 1);
+  const funding = input.trade && fundingLeg(input.trade.tradeType) ? input.trade.fundingAccountId : null;
+  const unfunded = funding ? fundingError(db, input.accountId, funding) : null;
+  if (unfunded) return { ok: false, error: unfunded };
+  let transferAmount: bigint | null = null;
+  if (input.type === 'transfer') {
+    const got = transferReceives(db, input.accountId, input.toAccountId!, magnitude, input.transferAmount);
+    if ('error' in got) return { ok: false, error: got.error };
+    transferAmount = got.minor;
   }
 
   try {
+    let id = 0;
     db.transaction(() => {
-      if (input.id) {
-        db.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
-        // trades and tags reference this row, and foreign_keys is ON, so they have
-        // to go before it does. The trades delete used to sit after the re-insert
-        // -- which meant editing any transaction with a trade attached died on
-        // 'FOREIGN KEY constraint failed' and the form just showed the error.
-        // Correcting a stock or fund purchase was impossible; the only way through
-        // was to enter a second one, which is how a 定期定額 ended up funded twice.
-        db.prepare('DELETE FROM trades WHERE transaction_id = ?').run(id);
-        db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(id);
-        db.prepare('DELETE FROM transactions WHERE id = ?').run(id);
-      }
+      const next = db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM transactions').get() as { m: number };
+      id = Math.max(APP_ID_BASE, next.m + 1);
       db.prepare(
         `INSERT INTO transactions
            (id, uid, date, type, amount, transfer_amount, comment, account_id, state,
             to_account_id, to_state, payee_id, bill_id, origin, adopted, import_batch)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'app', ?, ?)`,
+         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'app', 0, NULL)`,
       ).run(
         id,
-        uid,
         input.date,
         input.type,
         Number(amount),
@@ -265,8 +322,6 @@ export function addEntry(db: DB, input: EntryInput): EntryResult {
         input.toAccountId ?? null,
         input.type === 'transfer' ? 'uncleared' : null,
         input.payeeId ?? null,
-        adopted,
-        importBatch,
       );
       if (input.type !== 'transfer' && input.categoryId) {
         db.prepare(
@@ -276,16 +331,7 @@ export function addEntry(db: DB, input: EntryInput): EntryResult {
       // The trades row is what every cost-basis figure reads -- average cost,
       // holdings, XIRR. Without it a stock purchase is just a number leaving a
       // bank account and the position never appears.
-      db.prepare('DELETE FROM trades WHERE transaction_id = ?').run(id);
-      // Any previous funding leg goes with the rewrite -- amounts change.
-      for (const r of db.prepare('SELECT id FROM transactions WHERE pair_id = ? AND id != ?').all(id, id) as Array<{
-        id: number;
-      }>) {
-        db.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(r.id);
-        db.prepare('DELETE FROM transactions WHERE id = ?').run(r.id);
-      }
       if (input.trade) {
-        const clean = (v: string | null | undefined) => (v ?? '').replace(/[, ]/g, '') || '0';
         db.prepare(
           `INSERT INTO trades (transaction_id, security_id, type, quantity, price, commission, dividend)
            VALUES (?, ?, ?, ?, ?, ?, NULL)`,
@@ -293,40 +339,16 @@ export function addEntry(db: DB, input: EntryInput): EntryResult {
           id,
           input.trade.securityId,
           input.trade.tradeType,
-          clean(input.trade.quantity),
-          clean(input.trade.price),
-          clean(input.trade.commission),
+          typedNumber(input.trade.quantity) || '0',
+          typedNumber(input.trade.price) || '0',
+          typedNumber(input.trade.commission) || '0',
         );
-
-        const leg = fundingLeg(input.trade.tradeType);
-        if (leg && input.trade.fundingAccountId && magnitude !== 0n) {
-          const holding = input.accountId;
-          const funding = input.trade.fundingAccountId;
-          const nextId = db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM transactions').get() as { m: number };
-          const legId = Math.max(APP_ID_BASE, nextId.m + 1);
-          db.prepare(
-            `INSERT INTO transactions
-               (id, uid, date, type, amount, transfer_amount, comment, account_id, state,
-                to_account_id, to_state, payee_id, bill_id, origin, pair_id)
-             VALUES (?, NULL, ?, 'transfer', ?, ?, ?, ?, 'uncleared', ?, 'uncleared', NULL, NULL, 'app', ?)`,
-          ).run(
-            legId,
-            input.date,
-            Number(magnitude),
-            Number(magnitude),
-            leg.from === 'funding' ? t('買進撥款') : t('賣出/配息入帳'),
-            leg.from === 'funding' ? funding : holding,
-            leg.to === 'funding' ? funding : holding,
-            id,
-          );
-          // The trade row points at itself so both legs share one pair id.
-          db.prepare('UPDATE transactions SET pair_id = ? WHERE id = ?').run(id, id);
-        }
+        if (funding) writeFundingLeg(db, { tradeId: id, tradeType: input.trade.tradeType, date: input.date, holding: input.accountId, funding, magnitude });
       }
     })();
     return { ok: true, id };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: writeError(e) };
   }
 }
 
@@ -407,54 +429,59 @@ export function postedGroups(db: DB, classes: string[], limit = 20, month?: stri
   }));
 }
 
-export function deleteEntry(db: DB, id: number): EntryResult {
-  const row = db.prepare('SELECT origin, uid, from_bill FROM transactions WHERE id = ?').get(id) as
-    | { origin: string; uid: string | null; from_bill: number | null }
-    | undefined;
-  if (!row) return { ok: false, error: t('找不到這筆交易') };
-  // A posted bill is not one row: the mortgage writes principal and interest
-  // alongside the transfer, and its schedule has already moved on. Deleting the
-  // transfer on its own would strand the other legs and skip a month.
-  if (row.from_bill) return unpostBill(db, id);
-  // An imported row can be deleted, but only if the deletion can outlive the
-  // next import. Editing one is recorded on the row itself (`adopted`); a
-  // deleted row has nothing left to carry a flag, so its uid goes to
-  // `deleted_imports` and `import-ledger` skips it from then on. Without that
-  // the row would come back on the next `npm run seed` and the deletion would
-  // look like it had silently undone itself.
-  const imported = row.origin !== 'app';
-  if (imported && !row.uid) {
-    return { ok: false, error: t('這筆是匯入的但沒有 uid，無法記錄刪除 —— 請改在 AceMoney 刪') };
+/**
+ * What deleting this entry would take, and do to a schedule, in one word; null
+ * when there is no such entry. A page sends it with its delete button.
+ */
+export function deleteKey(db: DB, id: number): string | null {
+  const group = entryGroup(db, id);
+  return group && (fromBill(group) ? undoPlan(db, id)!.key : groupKey(group));
+}
+
+/**
+ * Delete an entry with everything it was recorded with. What that is, is read
+ * under the write lock together with the delete (entry-group.ts), so a row
+ * linked meanwhile is neither left behind nor taken along unseen. `choice.key`
+ * says what was agreed to; with another one nothing is deleted. The rest of
+ * `choice` is for what a recurring bill posted (unpostBill).
+ */
+export function deleteEntry(db: DB, id: number, choice?: UndoChoice): EntryResult {
+  try {
+    return db.transaction((): EntryResult => {
+      const group = entryGroup(db, id);
+      if (!group) return { ok: false, error: t('找不到這筆交易') };
+      if (group.kind === 'template') return { ok: false, error: t('這是週期收支的樣板，請到「週期收支」頁修改') };
+      // A posted bill is not one row: the mortgage writes principal and interest
+      // alongside the transfer, and its schedule has already moved on. Deleting the
+      // transfer on its own would strand the other legs and skip a month. The key
+      // is compared there, with what is said of the schedule.
+      if (fromBill(group)) return unpostBill(db, id, choice);
+      if (choice?.key !== undefined && choice.key !== groupKey(group))
+        return { ok: false, error: t('這筆在你打開之後變過了，所以什麼都沒有刪。請重新整理，看過現在會刪掉什麼再決定。') };
+      // An imported row can be deleted, but only if the deletion can outlive the
+      // next import. Without a record the row would come back on the next `npm run
+      // seed` and the deletion would look like it had silently undone itself. All
+      // the rows that go are looked at: the one that was picked may be the cash leg
+      // given here to an imported trade.
+      const imported = group.rows.filter(isImported);
+      // Without a uid no file can be told to have it or not, and the record has every
+      // one refused. That is so already once the entry was edited here. Before that
+      // the file can still be imported, and the deletion belongs there.
+      if (imported.some((r) => r.origin !== 'app' && !ownUid(r.uid)))
+        return {
+          ok: false,
+          error: t('這筆是從 AceMoney 匯入的，沒有自己的識別碼（UID），在這裡刪掉的話，下次匯入又會回來。請在 AceMoney 刪掉，再重新匯入。不會再匯入的話，先在這裡改過（例如備註）就可以刪。'),
+        };
+      const remembered = imported.map((r) => rememberDeletion(db, { uid: ownUid(r.uid) ? r.uid : null, account: r.account_id, date: r.date, amount: r.amount, note: r.comment }));
+      // The funding leg is part of the same act of buying; leaving it behind would
+      // strand cash inside a holding account with nothing to explain it. A deleted
+      // coupon posting puts its period back on the 待入帳 list.
+      removeRows(db, group.rows.map((r) => r.id));
+      return { ok: true, id, remembered };
+    }).immediate();
+  } catch (e) {
+    return { ok: false, error: writeError(e, true) };
   }
-  db.transaction(() => {
-    if (imported) {
-      const meta = db
-        .prepare(
-          `SELECT a.name AS account, t.date, t.amount, t.comment
-             FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?`,
-        )
-        .get(id) as { account: string; date: string; amount: number; comment: string | null };
-      db.prepare(
-        `INSERT INTO deleted_imports (uid, deleted_at, account, date, amount, note)
-         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(uid) DO NOTHING`,
-      ).run(row.uid, new Date().toISOString(), meta.account, meta.date, meta.amount, meta.comment);
-    }
-    // The funding leg is part of the same act of buying; leaving it behind would
-    // strand cash inside a holding account with nothing to explain it.
-    const pair = (db.prepare('SELECT pair_id AS p FROM transactions WHERE id = ?').get(id) as { p: number | null }).p;
-    const ids = pair
-      ? (db.prepare('SELECT id FROM transactions WHERE pair_id = ?').all(pair) as Array<{ id: number }>).map((r) => r.id)
-      : [id];
-    for (const x of ids) {
-      db.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(x);
-      db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(x);
-      db.prepare('DELETE FROM trades WHERE transaction_id = ?').run(x);
-      // A deleted coupon posting puts its period back on the 待入帳 list.
-      db.prepare('DELETE FROM coupon_postings WHERE transaction_id = ?').run(x);
-      db.prepare('DELETE FROM transactions WHERE id = ?').run(x);
-    }
-  })();
-  return { ok: true, id };
 }
 
 export interface Template {
@@ -558,6 +585,9 @@ export interface CreateCategoryResult {
   fullName?: string;
 }
 
+/** A typed category name the way it is stored: 「休閒 : 電影」 is 「休閒:電影」. */
+export const tidyCategoryName = (v: string | null | undefined): string => (v ?? '').trim().replace(/\s*:\s*/g, ':');
+
 /**
  * Add a category, because until now there was no way to.
  *
@@ -568,7 +598,7 @@ export interface CreateCategoryResult {
  * always a new pair rather than a mistake.
  */
 export function createCategory(db: DB, input: string | null | undefined): CreateCategoryResult {
-  const full = (input ?? '').trim().replace(/\s*:\s*/g, ':');
+  const full = tidyCategoryName(input);
   if (!full) return { ok: false, error: t('請輸入分類名稱') };
   if (full.length > 60) return { ok: false, error: t('分類名稱太長') };
   const parts = full.split(':');

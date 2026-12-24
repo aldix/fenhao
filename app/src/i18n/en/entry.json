@@ -21,11 +21,14 @@
   "找不到分類「{name}」": "No category “{name}”",
   "，最接近的是：{list}": "; closest: {list}",
   "{a} 轉到 {b} 是跨幣別，「轉入金額」必須填實際入帳的 {b} 金額，不能留空": "{a} to {b} crosses currencies: “Amount received” must be the {b} amount that actually arrived; it cannot be blank",
+  "「轉入金額」必須是數字，或留空": "“Amount received” must be a number, or blank",
   "找不到這筆交易": "Entry not found",
   "這是週期收支的樣板，請到「週期收支」頁修改": "This is a recurring bill's template; edit it on the Recurring bills page",
+  "「{holding}」和「{bank}」幣別不同（{a}、{b}），程式不知道換匯後的金額。": "“{holding}” and “{bank}” are in different currencies ({a}, {b}), and the converted amount is not known.",
+  "資金來源請選「不撥款」，再另外記一筆轉帳，兩邊都填實際的金額。": " Choose “No funding” and record a separate transfer with the actual amount on each side.",
   "買進撥款": "Purchase funding",
   "賣出/配息入帳": "Sale/distribution proceeds",
-  "這筆是匯入的但沒有 uid，無法記錄刪除 —— 請改在 AceMoney 刪": "This imported entry has no uid, so its deletion cannot be remembered — delete it in AceMoney instead",
+  "這筆是從 AceMoney 匯入的，沒有自己的識別碼（UID），在這裡刪掉的話，下次匯入又會回來。請在 AceMoney 刪掉，再重新匯入。不會再匯入的話，先在這裡改過（例如備註）就可以刪。": "This entry was imported from AceMoney and has no identifier (UID) of its own, so once deleted here it would come back with the next import. Delete it in AceMoney and import again. If you will not import again, edit it here first (its memo, say); then it can be deleted.",
   "請輸入分類名稱": "Enter a category name",
   "分類名稱太長": "The category name is too long",
   "分類要有冒號分兩層，例如「休閒:{name}」 —— 你打的「{name}」會變成跟「休閒」同層的大分類": "A category needs two levels separated by a colon, e.g. “Leisure:{name}” — “{name}” alone would become a top-level category next to “Leisure”",
@@ -41,5 +44,9 @@
   "「{name}」底下還有 {n} 個子分類，不能刪": {
     "one": "“{name}” has {n} subcategory and cannot be deleted",
     "other": "“{name}” has {n} subcategories and cannot be deleted"
-  }
+  },
+  "另一個程式正在寫入帳本，這次沒有存檔。請過一會兒再試。": "Another program is writing to the ledger; nothing was saved. Try again in a moment.",
+  "這筆用到的帳戶、標的、分類或收付款人已經不存在，這次沒有存檔。": "An account, security, category or payee used here no longer exists; nothing was saved.",
+  "寫入失敗，這次沒有存檔。": "The write failed; nothing was saved.",
+  "這筆在你打開之後變過了，所以什麼都沒有刪。請重新整理，看過現在會刪掉什麼再決定。": "This entry changed after you opened the page, so nothing was deleted. Reload and see what would be deleted now before you decide."
 }

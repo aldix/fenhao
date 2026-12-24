@@ -62,7 +62,10 @@ const fail = (msg: string) => {
 };
 const ok = (msg: string) => console.log(`  ✓ ${msg}`);
 
-/** Run `fn` with the clock at 04:00 UTC (noon in Taipei) on `iso`: Date.now() and new Date() only. */
+/**
+ * Run `fn` with the clock at 04:00 UTC (noon in Taipei) on `iso`: Date.now() and new Date()
+ * only, until it returns or the promise it returns settles.
+ */
 function withClock<T>(iso: string, fn: () => T): T {
   const Real = Date;
   const at = Real.parse(`${iso}T04:00:00Z`);
@@ -76,12 +79,20 @@ function withClock<T>(iso: string, fn: () => T): T {
       return at;
     }
   }
-  globalThis.Date = Fixed as DateConstructor;
-  try {
-    return fn();
-  } finally {
+  const back = () => {
     globalThis.Date = Real;
+  };
+  globalThis.Date = Fixed as DateConstructor;
+  let r: T;
+  try {
+    r = fn();
+  } catch (e) {
+    back();
+    throw e;
   }
+  if (r instanceof Promise) return r.finally(back) as T;
+  back();
+  return r;
 }
 
 function run(title: string, cmd: string, cmdArgs: string[], env: NodeJS.ProcessEnv): string {
@@ -559,6 +570,11 @@ async function officialRates(home: string): Promise<void> {
     if ((await got('2026-01-03', '2027-01-07').catch((e: Error) => e.message)) !== '2026-01-05 0.0420') fail('Treasury: the seventh of January is still the first week');
     if ((await got('2026-01-03', '2027-01-08').catch((e: Error) => e.message)) !== 'HTTP 404') fail('Treasury: a year without a file after its first week was passed over');
     if ((await got('2024-12-31', '2026-01-05').catch((e: Error) => e.message)) !== 'HTTP 404') fail('Treasury: a missing earlier year was passed over in January');
+    // Last year's file sent for the new year is not the new year's: refused, in its first week too.
+    csv[2027] = csv[2026]!;
+    for (const today of ['2027-01-01', '2027-01-08'])
+      if (!/01\/05\/2026/.test(await got('2026-01-03', today).catch((e: Error) => e.message))) fail(`Treasury: the 2026 file was taken for 2027 on ${today}`);
+    delete csv[2027];
     csv[2025] = 'Date,"1 Mo","10 Yr"';
     if (!/2025/.test(await got('2025-12-31', '2026-03-01').catch((e: Error) => e.message))) fail('Treasury: an empty earlier year was passed over');
     const head = 'Date,"1 Mo","10 Yr","30 Yr"\n';
@@ -771,13 +787,20 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
   }
 
   // Treasury and bluegamma fixtures; a request the case does not expect shows in `requested`.
+  // As the Treasury does it: one file a year, with that year's days up to today, and no
+  // file before the first of them.
+  const treasury = [['2026-11-05', '3.99'], ['2026-11-06', '4.00'], ['2026-11-09', '4.01'], ['2027-01-04', '4.05'], ['2027-01-05', '4.06']] as const;
   const requested: string[] = [];
   const realFetch = globalThis.fetch;
   const savedSources = process.env[ENV_VAR];
   globalThis.fetch = (async (input: unknown) => {
-    const { hostname } = new URL(String(input));
+    const { hostname, searchParams } = new URL(String(input));
     requested.push(hostname);
-    if (hostname === 'home.treasury.gov') return new Response('Date,"10 Yr"\n11/09/2026,4.01\n11/06/2026,4.00\n11/05/2026,3.99\n');
+    if (hostname === 'home.treasury.gov') {
+      const [year, today] = [searchParams.get('field_tdr_date_value')!, new Date().toISOString().slice(0, 10)];
+      const rows = treasury.filter(([d]) => d.startsWith(year) && d <= today).map(([d, y]) => `${d.slice(5, 7)}/${d.slice(8)}/${year},${y}\n`);
+      return rows.length ? new Response(`Date,"10 Yr"\n${rows.reverse().join('')}`) : new Response('not found', { status: 404 });
+    }
     if (hostname === 'www.bluegamma.io') return new Response('<td>6 Nov 2026</td><td>3.80%</td>');
     return new Response('not found', { status: 404 });
   }) as typeof fetch;
@@ -797,16 +820,26 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
       if (disabledNeeds(demo).some((n) => n.source === 'bluegamma')) fail('the demo asks for bluegamma');
 
       // An ordinary ledger: its stored observation (3.90%) or the fetched one (3.80%) sets the spread.
-      const own = open(':memory:');
-      try {
-        own.prepare("INSERT INTO reference_rates (series, date, rate, source) VALUES (?, '2026-11-06', '0.039', 'bluegamma')").run(SOFR_CMS_10Y);
-        const o = await refreshReferenceRates(own);
-        const monday = rates(own).find((x) => x.date === '2026-11-09');
-        const want = sources ? '0.038100' : '0.039100';
-        if (o.invented || o.observed !== (sources ? 1 : 0) || monday?.rate !== want || !monday.source.startsWith('estimated:UST10Y'))
-          fail(`ordinary rate refresh with sources "${sources}": ${JSON.stringify(monday)}, ${o.observed} observed`);
-      } finally {
-        own.close();
+      // The same on every day it runs: the last day of the year, the first of the next (which has
+      // no file yet) and after its first week (which must have one).
+      for (const [today, years, newYear] of [['2026-11-11', 1, null], ['2026-12-31', 1, null], ['2027-01-01', 2, null], ['2027-01-08', 2, '4.05']] as const) {
+        requested.length = 0;
+        const own = open(':memory:');
+        try {
+          own.prepare("INSERT INTO reference_rates (series, date, rate, source) VALUES (?, '2026-11-06', '0.039', 'bluegamma')").run(SOFR_CMS_10Y);
+          const o = await withClock(today, () => refreshReferenceRates(own));
+          const on = (date: string) => rates(own).find((x) => x.date === date);
+          const monday = on('2026-11-09');
+          const want = sources ? '0.038100' : '0.039100';
+          if (o.invented || o.treasuryError || o.observed !== (sources ? 1 : 0) || monday?.rate !== want || !monday.source.startsWith('estimated:UST10Y'))
+            fail(`ordinary rate refresh on ${today} with sources "${sources}": ${JSON.stringify(monday)}, ${o.observed} observed, ${o.treasuryError ?? 'Treasury read'}`);
+          const january = on('2027-01-04')?.rate ?? null;
+          if (january !== (newYear && (sources ? '0.038500' : '0.039500'))) fail(`ordinary rate refresh on ${today} with sources "${sources}": 2027-01-04 is ${january}`);
+          const files = requested.filter((h) => h === 'home.treasury.gov').length;
+          if (files !== years) fail(`ordinary rate refresh on ${today}: ${files} Treasury files asked for, expected ${years}`);
+        } finally {
+          own.close();
+        }
       }
       requested.length = 0;
     }
@@ -816,7 +849,7 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
     else process.env[ENV_VAR] = savedSources;
     demo.close();
   }
-  ok('demo, called directly or as a command, refuses an occupied ledger and leaves it untouched; refresh leaves its invented rate alone, ordinary ledgers still refresh');
+  ok('demo, called directly or as a command, refuses an occupied ledger and leaves it untouched; refresh leaves its invented rate alone, ordinary ledgers still refresh, on both sides of New Year');
 }
 
 /**
@@ -1506,6 +1539,8 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
             .get(cardN) as { n: number; f: string; auto: number; d: string; a: number; x: number };
           eq('建立自扣 on the web: one monthly automatic transfer from the bank at 本期應繳 on the due date', [row.n, row.f, row.auto, row.d, row.a === bankN, row.x], [1, 'monthly', 1, '2030-11-02', true, 3145600]);
           if (!R.deleteBill(d1, billId).ok) fail('建立自扣: delete the created schedule');
+          // What stays of a deleted schedule is its number, so that no other one gets it.
+          eq('建立自扣: the number of the deleted schedule', d1.prepare("DELETE FROM meta WHERE key = 'last_deleted_bill' RETURNING value").pluck().get(), String(billId));
         } finally {
           d1.close();
         }
@@ -1525,25 +1560,15 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
   {
     const { LEGACY_DB } = await import('../src/db.js');
     const { importLedger } = await import('../src/import-ledger.js');
+    const { legacyTables } = await import('./legacy-fixture.js');
     const { upsertAssetClasses, ensureCurrencies } = await import('../src/init.js');
     const Database = (await import('better-sqlite3')).default;
     if (existsSync(LEGACY_DB)) fail(`an AceMoney file is already at ${LEGACY_DB}; the re-import check would replace it`);
     else {
       const z = '00000000-0000-0000-0000-000000000000';
       const legacy = new Database(LEGACY_DB);
+      legacyTables(legacy);
       legacy.exec(`
-        CREATE TABLE currencies (id INTEGER PRIMARY KEY, code TEXT);
-        CREATE TABLE account_groups (id INTEGER PRIMARY KEY, uid TEXT, name TEXT);
-        CREATE TABLE banks (id INTEGER PRIMARY KEY, uid TEXT, name TEXT);
-        CREATE TABLE accounts (id INTEGER PRIMARY KEY, uid TEXT, name TEXT, group_id INTEGER, bank_id INTEGER, currency_id INTEGER, initial_balance INTEGER, is_closed INTEGER, comment TEXT);
-        CREATE TABLE categories (id INTEGER PRIMARY KEY, uid TEXT, name TEXT, full_name TEXT, parent_id INTEGER, budget_period TEXT);
-        CREATE TABLE payees (id INTEGER PRIMARY KEY, uid TEXT, name TEXT);
-        CREATE TABLE tags (id INTEGER PRIMARY KEY, uid TEXT, name TEXT, color INTEGER);
-        CREATE TABLE bills (id INTEGER PRIMARY KEY, uid TEXT, next_date TEXT, frequency TEXT, automatic INTEGER, number_of_payments INTEGER);
-        CREATE TABLE transactions (id INTEGER PRIMARY KEY, uid TEXT, date TEXT, type TEXT, amount INTEGER, transfer_amount INTEGER, comment TEXT, account_id INTEGER,
-                                   state TEXT, to_account_id INTEGER, to_state TEXT, category_id INTEGER, payee_id INTEGER, bill_id INTEGER);
-        CREATE TABLE transaction_tags (transaction_id INTEGER, tag_id INTEGER);
-        CREATE TABLE investment_transactions (transaction_id INTEGER, investment_id INTEGER, type TEXT, count TEXT, price TEXT, commission TEXT, dividend TEXT);
         INSERT INTO currencies VALUES (1, 'TWD');
         INSERT INTO account_groups VALUES (1, 'g1', 'Bank'), (2, 'g2', 'Card');
         INSERT INTO accounts VALUES (1, 'a1', '銀行_範例', 1, NULL, 1, 0, 0, NULL), (2, 'a2', '信用卡_範例A', 2, NULL, 1, 0, 0, NULL), (3, 'a3', '信用卡_範例B', 2, NULL, 1, 0, 0, NULL), (4, 'a4', '銀行_範例二', 1, NULL, 1, 0, 0, NULL);
@@ -1776,12 +1801,12 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
       };
       eq('nothing due or paid, unread rows / unreconciled split: not posted, nothing written', [kindOf(unread), kindOf(unreconciled), tm(bD), tm(bE), nextOf(bD), nextOf(bE)], [['unsplit', 'warnings', false], ['unsplit', 'lines', false], 10000, 5000, '2030-12-02', '2030-12-02']);
       const pD = (() => {
-        const r = R.postBill(pdb, bD, { amount: '100', date: '2030-11-02' });
+        const r = R.postBill(pdb, bD, { amount: '100', date: '2030-11-02', period: '2030-12-02' });
         if (!r.ok) throw new Error(`post: ${r.error}`);
         return (pdb.prepare('SELECT MAX(id) AS id FROM transactions WHERE from_bill = ?').get(bD) as { id: number }).id;
       })();
       const pE = (() => {
-        const r = R.postBill(pdb, bE, { amount: '50', date: '2030-11-02' });
+        const r = R.postBill(pdb, bE, { amount: '50', date: '2030-11-02', period: '2030-12-02' });
         if (!r.ok) throw new Error(`post: ${r.error}`);
         return (pdb.prepare('SELECT MAX(id) AS id FROM transactions WHERE from_bill = ?').get(bE) as { id: number }).id;
       })();
@@ -2962,6 +2987,20 @@ async function configSeed(home: string): Promise<SeedRefs> {
         if (rows.slice(6, -1).some((r) => r.principal !== level)) fail('equal principal: principal not level');
       }
     }
+
+    // A bond price fetched after the file's date is kept whole -- date, yield and source with
+    // it -- however often the file is read again; an older one gives way whole.
+    const mark = () => JSON.stringify(db.prepare('SELECT market_price, market_price_date, market_ytm, price_source FROM bond_terms').all());
+    const fetched = db.prepare("UPDATE bond_terms SET market_price = '99.1', market_ytm = '0.0511', market_price_date = ?, price_source = 'public.com'");
+    const fileMark = mark();
+    fetched.run('2026-02-27');
+    const liveMark = mark();
+    initDatabase(db);
+    initDatabase(db);
+    if (mark() !== liveMark) fail(`a seed took a fetched bond price apart: ${mark()}`);
+    fetched.run('2026-01-30');
+    initDatabase(db);
+    if (mark() !== fileMark) fail(`a fetched bond price older than the file's was kept: ${mark()}`);
 
     // Edits adopt; a re-seed leaves them alone. A deleted seeded loan stays deleted.
     const loanEdit = L.saveLoan(db, {
@@ -4941,6 +4980,15 @@ async function main(): Promise<void> {
     await (await import('./check-opening.js')).checkOpening(home, base);
     (await import('./check-fixed-ledger.js')).checkFixedLedger(home);
     (await import('./check-distributions.js')).checkDistributions(home);
+    await (await import('./check-edits.js')).checkEdits(home, fail);
+    await (await import('./check-postings.js')).checkPostings(home, fail);
+    await (await import('./check-schedules.js')).checkSchedules(home, fail);
+    await (await import('./check-deletes.js')).checkDeletes(home, fail);
+    await (await import('./check-fund-price.js')).checkFundPrice(home, fail);
+    await (await import('./check-agent-batches.js')).checkAgentBatches(home, fail);
+    await (await import('./check-reimport.js')).checkReimport(home, fail);
+    (await import('./check-import-numbers.js')).checkImportNumbers(fail);
+    (await import('./check-reimport-random.js')).checkReimportRandom(home, fail);
     await officialRates(home);
     await accrualFixings();
     await demoIsolation(home, env);
@@ -5326,13 +5374,13 @@ async function deletePostedBill(home: string): Promise<void> {
       return at < 0 ? '' : page.slice(page.lastIndexOf('<tr', at), at);
     };
     const r0 = recent();
-    if (!r0 || !r0.movesSchedule || r0.billDeleted || !unpostForm().includes('排程的下次日期會退回這天'))
+    if (r0?.backTo?.date !== mortgage.nextDate || r0.stays || !unpostForm().includes(`排程會退回過帳前的樣子：下次 ${mortgage.nextDate}`))
       fail('the latest posting of a live bill should say the schedule moves back');
     if (!R.deleteBill(db, mortgage.id).ok) fail('delete the posted mortgage bill');
     const r1 = recent();
     const form = unpostForm();
-    if (!r1 || r1.movesSchedule || !r1.billDeleted) fail(`recentPosts after the delete: ${JSON.stringify(r1)}, want billDeleted and no schedule move`);
-    if (!form.includes('排程已刪除<br>') || !form.includes('這個排程已刪除') || form.includes('排程的下次日期會退回這天'))
+    if (!r1 || r1.backTo || r1.stays !== 'deleted') fail(`recentPosts after the delete: ${JSON.stringify(r1)}, want a deleted schedule and no schedule move`);
+    if (!form.includes('>排程已刪除<') || !form.includes('這個排程已刪除') || form.includes('排程會退回過帳前的樣子'))
       fail('the recent-postings row of a deleted bill still says the schedule moves back');
     if (R.listBills(db).some((b) => b.id === mortgage.id) || R.duePosts(db, { lookaheadDays: 400 }).some((d) => d.bill.id === mortgage.id))
       fail('a deleted bill is still listed or comes due');
@@ -6752,7 +6800,7 @@ async function loanLinks(home: string): Promise<void> {
       // before it; this instalment's days run from the latest charge of any kind. Every expectation is
       // worked out here from fixed dates and day counts.
       const R0 = await import('../src/recurring.js');
-      const { companionLegs, isDerivedSplit } = R0;
+      const { companionLegs } = R0;
       const D = await import('../src/decimal.js');
       const eq = (label: string, got: unknown, want: unknown) => {
         if (JSON.stringify(got) === JSON.stringify(want)) ok(label);
@@ -6939,8 +6987,13 @@ async function loanLinks(home: string): Promise<void> {
       }, '2032-03-10');
       if (onlyRefund.error || onlyRefund.interest === null || onlyRefund.interest <= 0 || onlyRefund.comment.includes('校準'))
         fail(`mortgage interest after a refund with no bank charge: ${JSON.stringify(onlyRefund)}`);
-      if (!isDerivedSplit(DERIVED) || !isDerivedSplit('Principal/interest derived, x; not a bank statement') || isDerivedSplit(BANK) || isDerivedSplit(null))
-        fail('isDerivedSplit');
+      // The sentence that marks an estimate, in either language, apart from what the user wrote around it.
+      const EN = 'Principal/interest derived, x; not a bank statement';
+      eq(
+        'a leg\'s memo: the estimate\'s sentence and the user\'s words',
+        [DERIVED, EN, BANK, null, '', `${DERIVED} left 1,234,567`, `left 1,234,567 · ${EN}`, `a · ${DERIVED} · b · ${EN}`, '本金/利息為推算'].map((c) => Object.values(R0.splitLegMemo(c))),
+        [[DERIVED, ''], [EN, ''], [null, BANK], [null, ''], [null, ''], [DERIVED, 'left 1,234,567'], [EN, 'left 1,234,567'], [DERIVED, 'a b'], ['本金/利息為推算', '']],
+      );
     } finally {
       db.close();
     }
@@ -7094,7 +7147,9 @@ async function englishUi(home: string, env: NodeJS.ProcessEnv): Promise<void> {
   const tsx = join(APP, 'node_modules/.bin/tsx');
   const enHome = join(home, 'en');
   mkdirSync(enHome, { recursive: true });
-  const enEnv: NodeJS.ProcessEnv = { ...env, LEDGER_HOME: enHome, DEMO_TODAY: env.DEMO_TODAY || '2026-11-06' };
+  // Dated today, like the main demo: the server reads the real clock, and a demo that ended a
+  // year ago has nothing left in its last twelve months.
+  const enEnv: NodeJS.ProcessEnv = { ...env, LEDGER_HOME: enHome };
   run('demo --locale en', tsx, ['src/cli.ts', 'demo', '--locale', 'en'], enEnv);
   const enPath = join(enHome, 'ledger.sqlite');
   {
@@ -7121,17 +7176,30 @@ async function englishUi(home: string, env: NodeJS.ProcessEnv): Promise<void> {
       if (notOk.length) fail(`English demo health: ${notOk.map((i) => `${i.key}: ${i.summary}`).join('; ')}`);
       if (!unnamed.length && roles.n >= R.STARTER_ROLES.length && !cjk.length && !notOk.length)
         ok('English demo: starter tree named and given its roles, no Chinese in names or memos, health green');
-      // The demo on its pinned day: FCN B's worst name can fall about 5.6% before its conversion price (the AI docs quote it).
-      if (demoToday === '2026-11-06') {
-        const { structuredNotes } = await import('../src/mcp/read.js');
-        const sn = withClock(demoToday, () => withLocale('en', () => structuredNotes(db))).data as {
-          fcns: Array<{ code: string; status: string; worst_underlying: string; buffer_to_conversion: string }>;
-        };
-        const b = sn.fcns.find((n) => n.code === 'DEMO-FCN-B');
-        if (!b || b.status !== 'danger' || (Number(b.buffer_to_conversion) * 100).toFixed(1) !== '5.6' || b.worst_underlying !== 'DEMO-ORC')
-          fail(`structured_notes on the pinned demo: ${JSON.stringify(b)}`);
-        else ok(`structured_notes on the pinned demo: DEMO-FCN-B ${b.status}, DEMO-ORC can fall 5.6% before its conversion price`);
-      }
+    } finally {
+      db.close();
+    }
+  }
+  {
+    // The demo on a fixed day, on a ledger of its own whatever day this runs: FCN B's worst name
+    // can fall about 5.6% before its conversion price (the AI docs quote it).
+    const PINNED = '2026-11-06';
+    const { open } = await import('../src/db.js');
+    const { initDatabase } = await import('../src/init.js');
+    const { generateDemo } = await import('../src/demo.js');
+    const { withLocale } = await import('../src/i18n/index.js');
+    const { structuredNotes } = await import('../src/mcp/read.js');
+    const db = open(':memory:');
+    try {
+      withLocale('en', () => initDatabase(db, { locale: 'en' }));
+      generateDemo(db, { today: PINNED });
+      const sn = withClock(PINNED, () => withLocale('en', () => structuredNotes(db))).data as {
+        fcns: Array<{ code: string; status: string; worst_underlying: string; buffer_to_conversion: string }>;
+      };
+      const b = sn.fcns.find((n) => n.code === 'DEMO-FCN-B');
+      if (!b || b.status !== 'danger' || (Number(b.buffer_to_conversion) * 100).toFixed(1) !== '5.6' || b.worst_underlying !== 'DEMO-ORC')
+        fail(`structured_notes on the pinned demo: ${JSON.stringify(b)}`);
+      else ok(`structured_notes on the pinned demo: DEMO-FCN-B ${b.status}, DEMO-ORC can fall 5.6% before its conversion price`);
     } finally {
       db.close();
     }

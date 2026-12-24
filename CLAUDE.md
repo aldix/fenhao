@@ -87,7 +87,37 @@ instance and is never committed.
   up to the statement's totals; the reconciling matcher, commit, undo byte for byte, the
   balance offer, the web flow), the TDCC passbook check (word-box fixtures from
   `scripts/tdcc-fixtures.ts` under a fake watermark: tampered files refused whole, holdings and
-  movements reconciled, CLI and web flow read-only), the configuration editors (loans, property,
+  movements reconciled, CLI and web flow read-only), corrections of recorded entries
+  (`scripts/check-edits.ts`: every kind of entry through the form, its script and the agent
+  tools, compared column by column in every table), recurring postings taken back
+  (`scripts/check-postings.ts`: whole or not at all, from any row, by every path that deletes)
+  and their schedules (`scripts/check-schedules.ts`: a period posted or skipped once, the date
+  and payments an undo gives back, a button or draft whose word on the schedule no longer
+  holds, undone periods entered again, postings from before the records, journals, export, a
+  second AceMoney import and the upgrade from schema 9),
+  delete buttons of pages left open (`scripts/check-deletes.ts`: after the entry changed, after
+  its id went to another one, twice, without the key that says what was shown; and with the id
+  going to another entry before any one query of the page),
+  the price of a fund buy entered by hand against the fund's own quote
+  (`scripts/check-fund-price.ts`: asked before a row is written, confirmed for those figures and
+  once, on the form, a posting and the agent tools),
+  the postings an agent confirms (`scripts/check-agent-batches.ts`: written as they were shown,
+  or not at all; two batches, one of which deleted what the other wrote, undone in either order),
+  an AceMoney file imported again (`scripts/check-reimport.ts`: twice after each deletion, of
+  entries edited before or not, by either row of a funded trade, on a page or by an agent and
+  undone, also when something else with the same uid was deleted too, or when a trade would come
+  back on the wrong side of another one of its day; with tags, trades and tagged
+  schedules, and with the entries under other numbers, which here keep theirs; refused, also twice,
+  where the uid of what was changed here is missing or another one's too, where nothing says which of a
+  day's trades came first or the right side of one that stayed has no number left, or where the
+  numbers of the file reach those of the app's own entries and schedules; what
+  it costs to change one without a uid said before, on the pages and to an agent), the numbers that
+  its entries get (`scripts/check-import-numbers.ts`: thousands of small files, against every way
+  there is to number them), and at random
+  (`scripts/check-reimport-random.ts`: 60 made-up books from a fixed seed, changed in AceMoney and
+  here in turn, with agents' undos among them; what is there, the balances and the cost of what is
+  held against a model that never sees the ledger's numbers; `… <seed> <how many>` runs others),
+  the configuration editors (loans, property,
   policies, pension, bonds, structured notes, manual prices: seed path vs web forms), schema migrations (stamp, pre-migration
   backup, refusals, rollback, an older JSON dump migrated on restore), and the export round trip
   (JSON restored into an empty ledger must pass the baseline; the Beancount file must pass
@@ -150,10 +180,17 @@ See [`SECURITY.md`](SECURITY.md) for the threat model. Every request, before the
 3. **Sign convention:** expense negative, income positive, transfer positive and flowing out of `account_id`.
 4. **Recurring templates are not entries.** Template transactions carry `bill_id`; every balance
    query filters `bill_id IS NULL`. Posted entries carry `from_bill` and do count.
-5. **Delete dependent rows first.** `trades` references `transactions`; updates and unposts
-   must delete trades before the parent row.
+5. **Delete dependent rows first.** `trades` references `transactions`; deletes, unposts and
+   undos go through `removeRows()` (`entry-group.ts`) with the rows of the whole group, and
+   refuse a posting whose rows do not add up. An edit never deletes an entry to write it again:
+   `edit-policy.ts` decides from the entry's whole group (`entry-group.ts`) what may change, for
+   the form, the agent tools and the write alike, and updates the rows in place.
 6. **Re-importing must not overwrite app edits.** Edited imported rows are adopted
-   (`origin='app'`, `adopted=1`, uid kept); deleted imports are remembered in `deleted_imports`.
+   (`origin='app'`, `adopted=1`, uid kept); deleted imports, adopted ones too, are remembered in
+   `deleted_imports`. Which one of the file that is, only a uid of its own says (said before
+   such an entry or schedule is changed: `namelessBills`, `NAMELESS`); without one the
+   import refuses the file. A number says nothing: the file counts its entries anew each time,
+   and `import-numbers.ts` works out which one each gets here.
 7. **Investment accounts are containers.** A buy is a transfer in plus an in-account exchange;
    only cross-account transfers are investor cash flow.
 8. **Investment income has one definition:** `investmentIncomeSql()` in `income.ts`.
@@ -179,6 +216,12 @@ from outside the database (env, files such as `.passcode`, the clock beyond the 
 the key, or the result goes stale (the passcode check once did). Results are structured clones
 unless `clone: false`; never mutate a `clone: false` result. `FENHAO_NO_CACHE=1` turns it off.
 
+**Every page is made inside `atOneMoment`** (`memo.ts`, one read transaction): the server does it
+for a GET and for `/recurring/post`, `entryPost` and `categoryPost` for the form they send back.
+A row and the key of its delete button are then read from the same ledger. A page never writes,
+and a new handler that answers with a page that has such a button wraps it too. The cache keeps
+what is computed there under the stamp of that moment, not of the file as it is by then.
+
 ## Agent access (MCP, `app/src/mcp/`)
 
 - One tool layer (`server.ts`), two transports: stdio (`stdio.ts`; console output goes to
@@ -194,13 +237,16 @@ unless `clone: false`; never mutate a `clone: false` result. `FENHAO_NO_CACHE=1`
   inside a rolled-back transaction, so validation is never a copy. Confirm writes through the
   same function, tags one `import_batches` row of kind `agent`, and compares the balance
   baseline before and after inside the transaction. A write that moves a frozen balance it
-  was not approved to move (`allow_history_change`, its own accounts only) is rolled back.
+  was not approved to move (`allow_history_change`, its own accounts only) is rolled back, and
+  so is a bill posting whose rows are not those of the preview (`moneyOf`: a mortgage split is
+  worked out again at confirm).
   Only the first leg of a bill posting is tagged: `deleteEntry` on it unposts every leg.
   Trades, dividends/coupons, edits and deletes (`changes.ts`) go through `addEntry` (with a
-  trade, or with an id), `postDividend`/`postCoupon` and `deleteEntry`. Edits and deletes keep
+  trade, or with an id: `edit-policy.ts`), `postDividend`/`postCoupon` and `deleteEntry`. Edits and deletes keep
   a journal in the batch (`import_batches.mapping`): undo restores the rows with their ids,
   drops the `deleted_imports` record and a bill's schedule move, and refuses if anything
-  changed since.
+  changed since, if the batch that wrote the rows was undone since, or if an AceMoney import
+  since has left no telling which of a day's trades came first (`misplaced`).
 - Tokens: `fh_` + 32 random bytes, SHA-256 stored (`tokens.ts`); shown once through a nonce
   (`web/agents-page.ts`). Agent tables are excluded from the JSON export.
 - New tools need a line in `docs/agents.md` and a call in `check.ts` (`mcpAgents`).

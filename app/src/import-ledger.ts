@@ -1,16 +1,22 @@
 /**
  * Copy the whole ledger out of the AceMoney import into the app database.
  *
- * Ids are carried across unchanged so a re-import is idempotent and so anything
- * already pointing at a transaction keeps pointing at the same one. Categories
+ * An entry that is here already keeps its id, so a re-import is idempotent and
+ * anything already pointing at a transaction keeps pointing at the same one; a new
+ * one gets that of the file where it can (import-numbers.ts). Categories
  * arrive as a single category_id per transaction; they land in
  * `transaction_splits` because that is where categories live from here on, and
  * a one-line split is just the degenerate case.
  */
 import type { DB } from './db.js';
-import { openLegacy } from './db.js';
+import { openLegacy, setMeta } from './db.js';
+import { isImported, type EntryRow } from './entry-group.js';
+import { APP_ID_BASE } from './entry.js';
+import { numbersFor, type Numbered, type Numbering, type Stays, type Traded } from './import-numbers.js';
+import { APP_BILL_BASE, CHANGED_BILLS, isImportedBill, ownUid } from './recurring.js';
 import { classFromQuoteSource, classify } from './seed.js';
 import { applyImportRoles } from './roles.js';
+import { t } from './i18n/index.js';
 
 /** Group pins the class for everything except 投資, where the name decides. */
 export function accountAssetClass(name: string, group: string): string {
@@ -41,20 +47,309 @@ export interface ImportCounts {
   deleted: number;
 }
 
+/** Why a file was not imported. Nothing of it was: the ledger is as it was before. */
+export class ImportRefused extends Error {}
+
+/** `what` was edited, posted or deleted here, and has no uid that says which one of the file it is. */
+const nameless = (what: string): Error =>
+  new ImportRefused(
+    t(
+      '{what}是從 AceMoney 匯入的，後來在這裡動過（修改、過帳或刪除），但它沒有自己的識別碼（UID），看不出是檔案裡的哪一筆，所以什麼都沒有匯入。匯出檔的編號會隨著 AceMoney 裡的新增和刪除移動，照編號對會漏掉一筆，或讓同一筆出現兩次。目前不能再把 AceMoney 的檔案匯入這本帳。',
+      { what },
+    ),
+  );
+
+/** `what`, of the file, has the uid of something edited, posted or deleted here, and is not the only one that has it. */
+const oneOfSeveral = (what: string): Error =>
+  new ImportRefused(
+    t(
+      '{what}的識別碼（UID）在檔案或這本帳裡不只一筆在用，其中一筆在這裡動過（修改、過帳或刪除），看不出是不是這一筆，所以什麼都沒有匯入：照樣匯入會漏掉一筆。',
+      { what },
+    ),
+  );
+
+/**
+ * Trade `n` of the file and trade `k` here are of one day, and `k` was changed here. The file has not both on that
+ * day, so nothing says which was first. `there`: it has `k`, but on another day, in another account or of another security.
+ */
+const orderUnknown = (n: number, k: number, date: string, there: boolean): Error => {
+  const which = { n, k, date };
+  return new ImportRefused(
+    there
+      ? t('檔案裡的第 {n} 筆和這裡的第 {k} 筆，是同一天（{date}）同一檔投資的買賣，哪一筆在前，會影響剩下部位的成本。這裡的第 {k} 筆改過，日期、帳戶或投資和檔案裡的不一樣，看不出哪一筆在前，所以什麼都沒有匯入。第 {k} 筆要留著的話，在 AceMoney 也改成和這裡一樣，再匯出一次；不要了，就在這裡刪掉。', which)
+      : t('檔案裡的第 {n} 筆和這裡的第 {k} 筆，是同一天（{date}）同一檔投資的買賣，哪一筆在前，會影響剩下部位的成本。這裡的第 {k} 筆改過，檔案裡已經沒有它，看不出哪一筆在前，所以什麼都沒有匯入。要匯入的話，在這裡把第 {k} 筆刪掉；還要它的話，刪掉以後在 AceMoney 重新記一次，再匯出。', which),
+  );
+};
+
+/** `what`, of the file, has no number that it can have here. */
+const noNumber = (what: string): Error =>
+  new ImportRefused(
+    t(
+      '{what}沒有編號可以用，所以什麼都沒有匯入。同一天同一檔投資的買賣照編號分先後，在這裡改過的會留著原來的編號，而它該排的位置已經沒有空的編號。要匯入的話，在這裡把那一天排在它後面的買賣刪掉，照順序重新記一次，再匯入。',
+      { what },
+    ),
+  );
+
 export function importLedger(db: DB): ImportCounts {
   const legacy = openLegacy();
+  try {
+    // All of it or none: a step that fails after the clearing would leave the
+    // ledger without a single imported entry.
+    return db
+      .transaction(() => {
+        const counts = rebuild(db, legacy);
+        // From here on entries can have other numbers: an agent's undo goes by this (`misplaced` in mcp/changes.ts).
+        setMeta(db, 'seeded_from', 'acemoney.sqlite');
+        setMeta(db, 'seeded_at', new Date().toISOString());
+        return counts;
+      })
+      .immediate();
+  } finally {
+    legacy.close();
+  }
+}
 
-  // Child-first, so foreign keys never dangle mid-rebuild. bond_terms points at
-  // accounts, so it has to go before them and be re-seeded afterwards.
-  //
-  // Only AceMoney-sourced transactions are cleared. Anything entered in this app
-  // stays -- re-importing must never eat the entries made since the last export.
+/** Entries and schedules of the file that are passed over: by the number each has in it, the one it has here. NULL when it is gone from here. */
+interface Numbers {
+  entries: Map<number, number | null>;
+  bills: Map<number, number | null>;
+}
+type Kind = keyof Numbers;
+/** An entry or a schedule, of the file or here. */
+interface Named {
+  id: number;
+  uid: string | null;
+  date: string;
+}
+
+/**
+ * What is not taken from the file: the entries and schedules that were edited or
+ * posted here, for importing them would put back the very value that was
+ * corrected, and those that were deleted here, whose row is gone, so that only
+ * `deleted_imports` says so.
+ *
+ * The uid says which one of the file that is, the number does not:
+ * tools/convert.py counts the entries, so one added or deleted in AceMoney moves
+ * those that follow. And it says so only when no other one has it, neither in the
+ * file nor among what the last import left here. Where it does not, the file is
+ * refused. To pass over whatever has that uid, or stands where the entry once
+ * stood, loses an entry that nobody touched; to pass over nothing brings one in
+ * twice. That goes for a file that looks unchanged too: where the entry stood
+ * there can be another one now.
+ */
+function passedOver(db: DB, legacy: DB): Record<'kept' | 'deleted', Numbers> {
+  const last = legacy.prepare('SELECT COALESCE(MAX(id), 0) FROM transactions').pluck().get() as number;
+  if (last >= APP_ID_BASE)
+    throw new ImportRefused(
+      t('檔案裡有編號 {n} 的分錄，而從 {base} 開始是在這裡記的帳的編號。目前不能匯入這麼大的檔案，所以什麼都沒有匯入。', { n: last, base: APP_ID_BASE }),
+    );
+  // It would pass for one made here (`isImportedBill`) as soon as it is changed here, and come back once it is deleted.
+  const local = legacy.prepare('SELECT MIN(id) FROM bills WHERE uid IS NULL AND id >= ?').pluck().get(APP_BILL_BASE) as number | null;
+  if (local !== null)
+    throw new ImportRefused(
+      t(
+        '檔案裡的第 {n} 個排程沒有識別碼（UID），編號又和在這裡建立的排程一樣從 {base} 開始，所以什麼都沒有匯入：在這裡改過或刪掉它之後，會看不出它是檔案裡的那一個，刪掉的又會回來。',
+        { n: local, base: APP_BILL_BASE },
+      ),
+    );
+
+  // The template of a schedule is not an entry. It goes with its schedule, and has the uid that all of them have.
+  const SQL: Record<Kind, string> = { entries: 'SELECT id, uid, date FROM transactions WHERE bill_id IS NULL', bills: 'SELECT id, uid, next_date AS date FROM bills WHERE 1' };
+  const byUid = (from: DB, kind: Kind, and = ''): Map<string, Named[]> => {
+    const m = new Map<string, Named[]>();
+    for (const r of from.prepare(SQL[kind] + and).all() as Named[]) if (ownUid(r.uid)) m.set(r.uid, [...(m.get(r.uid) ?? []), r]);
+    return m;
+  };
+  const inFile = { entries: byUid(legacy, 'entries'), bills: byUid(legacy, 'bills') };
+  const LAST = " AND origin = 'acemoney'";
+  const untouched = { entries: byUid(db, 'entries', LAST), bills: byUid(db, 'bills', LAST) };
+  /** Add the one of the file that has this uid to `to`; it may be gone from there. `here`: what has it here, and `id` its number. */
+  const find = (to: Numbers, uid: string | null, kinds: Kind[], here: string, id: number | null): void => {
+    if (!ownUid(uid)) throw nameless(here);
+    const there = kinds.flatMap((kind) => (inFile[kind].get(uid) ?? []).map((r) => ({ kind, r })));
+    const [one] = there;
+    if (!one) return;
+    if (there.length > 1 || kinds.some((kind) => untouched[kind].has(uid))) throw oneOfSeveral(ofFile[one.kind](one.r));
+    to[one.kind].set(one.r.id, id);
+  };
+
+  const kept: Numbers = { entries: new Map(), bills: new Map() };
+  for (const r of (db.prepare("SELECT * FROM transactions WHERE origin = 'app' AND adopted = 1 AND bill_id IS NULL").all() as EntryRow[]).filter(isImported))
+    find(kept, r.uid, ['entries'], t('這裡的第 {n} 筆分錄（{date}）', { n: r.id, date: r.date }), r.id);
+  for (const b of (db.prepare(`${SQL.bills} AND origin = 'app'`).all() as Named[]).filter(isImportedBill))
+    find(kept, b.uid, ['bills'], t('這裡的第 {n} 個排程（{date}）', { n: b.id, date: b.date }), b.id);
+  const deleted: Numbers = { entries: new Map(), bills: new Map() };
+  // The record does not say whether it was an entry or a schedule. One from before migration 11 can stand for both.
+  for (const d of db.prepare('SELECT uid, date FROM deleted_imports').all() as Array<{ uid: string; date: string | null }>)
+    find(deleted, d.uid, ['entries', 'bills'], t('在這裡刪掉的一筆（{date}）', { date: d.date ?? '?' }), null);
+  return { kept, deleted };
+}
+
+/** How a refusal names one of the file. */
+const ofFile: Record<Kind, (r: { id: number; date: string }) => string> = {
+  entries: (r) => t('檔案裡第 {n} 筆分錄（{date}）', { n: r.id, date: r.date }),
+  bills: (r) => t('檔案裡第 {n} 個排程（{date}）', { n: r.id, date: r.date }),
+};
+
+/** A schedule of the file, or as the last import wrote it here. */
+interface Schedule {
+  id: number;
+  uid: string | null;
+  next_date: string;
+  frequency: string;
+  automatic: number;
+  number_of_payments: number | null;
+}
+interface Trade {
+  security_id: number;
+  type: string;
+  quantity: string | null;
+  price: string | null;
+  commission: string | null;
+  dividend: string | null;
+}
+/** The same for an entry or the template of a schedule, with all that hangs on it. */
+interface Entry {
+  id: number;
+  uid: string | null;
+  date: string;
+  type: string;
+  amount: number;
+  transfer_amount: number | null;
+  comment: string | null;
+  account_id: number;
+  state: string | null;
+  to_account_id: number | null;
+  to_state: string | null;
+  payee_id: number | null;
+  bill_id: number | null;
+  category_id: number | null;
+  tags: number[];
+  trade: Trade | null;
+}
+
+interface Contents {
+  bills: Schedule[];
+  entries: Entry[];
+}
+
+/** All of the file, or of what the last import wrote here, in the order of the numbers. */
+function contents(from: DB, file: boolean): Contents {
+  const [last, category, trades] = file
+    ? ['', 'category_id', 'SELECT transaction_id, investment_id AS security_id, type, count AS quantity, price, commission, dividend FROM investment_transactions']
+    : [
+        " WHERE origin = 'acemoney'",
+        '(SELECT category_id FROM transaction_splits s WHERE s.transaction_id = transactions.id) AS category_id',
+        'SELECT transaction_id, security_id, type, quantity, price, commission, dividend FROM trades',
+      ];
+  const tradeOf = new Map((from.prepare(trades).all() as Array<Trade & { transaction_id: number }>).map(({ transaction_id, ...r }) => [transaction_id, r]));
+  const tagsOf = new Map<number, number[]>();
+  for (const r of from.prepare('SELECT transaction_id, tag_id FROM transaction_tags ORDER BY tag_id').all() as Array<{ transaction_id: number; tag_id: number }>)
+    tagsOf.set(r.transaction_id, [...(tagsOf.get(r.transaction_id) ?? []), r.tag_id]);
+  return {
+    // AceMoney writes 0 for "no end date"; this app writes NULL, and reads 0
+    // as "no instalments left". Carrying its 0 across would retire every
+    // imported bill on sight -- both mortgages, the salary, the rosca.
+    bills: from
+      .prepare(`SELECT id, uid, next_date, frequency, automatic, NULLIF(number_of_payments, 0) AS number_of_payments FROM bills${last} ORDER BY id`)
+      .all() as Schedule[],
+    entries: (
+      from
+        .prepare(
+          `SELECT id, uid, date, type, amount, transfer_amount, comment, account_id, state,
+                  to_account_id, to_state, payee_id, bill_id, ${category} FROM transactions${last} ORDER BY id`,
+        )
+        .all() as Entry[]
+    ).map((e) => ({ ...e, tags: tagsOf.get(e.id) ?? [], trade: tradeOf.get(e.id) ?? null })),
+  };
+}
+
+/** For the trades of one day, account and security it matters which was first. A dividend moves no units. */
+const traded = (date: string, account: number, trade: { security_id: number; type: string } | null): Traded | null =>
+  trade && trade.type !== 'dividend' ? { day: `${date} ${account} ${trade.security_id}`, out: trade.type === 'sell' || trade.type === 'remove_shares' } : null;
+
+const byUid = (uid: string | null): string | null => (ownUid(uid) ? `uid ${uid}` : null);
+/** All that one says but for its number, and that without the category, which can be from here (corrections.ts). */
+const says = ({ id: _, bill_id: _b, category_id, ...e }: Entry): [string, string] => [JSON.stringify([e, category_id]), JSON.stringify(e)];
+
+/** `schedule`: the number that the schedule of a template has here. */
+const numberedEntry = (e: Entry, schedule: number | null): Numbered => ({
+  id: e.id,
+  // All templates have one uid.
+  name: e.bill_id === null ? byUid(e.uid) : `template of ${schedule}`,
+  says: says(e),
+  trade: e.bill_id === null ? traded(e.date, e.account_id, e.trade) : null,
+});
+function numberedBills({ bills, entries }: Contents): Numbered[] {
+  const template = new Map(entries.filter((e) => e.bill_id !== null).map((e) => [e.bill_id, says(e)]));
+  return bills.map(({ id, ...b }) => ({ id, name: byUid(b.uid), says: [0, 1].map((k) => JSON.stringify([b, template.get(id)?.[k]])) as [string, string], trade: null }));
+}
+
+/** The entries that an agent changed or deleted. An undo brings them back under the number that they had (the journal of mcp/changes.ts). */
+const CAN_RETURN = `SELECT r.value ->> 'id' FROM import_batches b, json_each(b.mapping, '$.journal.before.transactions') r WHERE b.kind = 'agent' AND b.undone_at IS NULL`;
+
+/**
+ * The numbers here for `write`, which is `file` without what is passed over. Now
+ * only what stays is on the ledger: `kept` has the entries of the file among
+ * that, and `before` is what the last import wrote and this one has cleared.
+ */
+function numbersHere(db: DB, file: Contents, write: Contents, before: Contents, kept: Numbers['entries']): Record<Kind, Map<number, number>> {
+  const inUse = (sql: string) => db.prepare(sql).pluck().all() as number[];
+  const found = (kind: Kind, r: Numbering): Map<number, number> => {
+    if ('numbers' in r) return r.numbers;
+    const n = r.item.id;
+    const date = kind === 'bills' ? write.bills.find((b) => b.id === n)!.next_date : write.entries.find((e) => e.id === n)!.date;
+    throw r.beside ? orderUnknown(n, r.beside.id, date, !!r.beside.inFile) : noNumber(ofFile[kind]({ id: n, date }));
+  };
+  const bills = found('bills', numbersFor(numberedBills(write), numberedBills(before), [], inUse('SELECT id FROM bills'), APP_BILL_BASE));
+
+  const inFile = new Map(file.entries.map((e) => [e.id, numberedEntry(e, e.bill_id === null ? null : (bills.get(e.bill_id) ?? null))]));
+  const keptAs = new Map([...kept].map(([n, id]) => [id, inFile.get(n)]));
+  const stays = (
+    db.prepare('SELECT t.*, d.security_id, d.type AS trade FROM trades d JOIN transactions t ON t.id = d.transaction_id WHERE t.bill_id IS NULL').all() as Array<
+      EntryRow & { security_id: number; trade: string }
+    >
+  ).flatMap((r): Stays[] => {
+    // What was recorded here has a higher number than all of the file, and came after them.
+    const trade = isImported(r) ? traded(r.date, r.account_id, { security_id: r.security_id, type: r.trade }) : null;
+    return trade ? [{ id: r.id, trade, inFile: keptAs.get(r.id) }] : [];
+  });
+  const entries = found(
+    'entries',
+    numbersFor(
+      write.entries.map((e) => inFile.get(e.id)!),
+      before.entries.map((e) => numberedEntry(e, e.bill_id)),
+      stays,
+      inUse(`SELECT id FROM transactions UNION ${CAN_RETURN}`),
+      APP_ID_BASE,
+    ),
+  );
+  return { bills, entries };
+}
+
+function rebuild(db: DB, legacy: DB): ImportCounts {
+  // A schedule with a row of the app's -- a posting, the record of one that was
+  // undone, or the template that was edited here -- is the app's now,
+  // as one is that was skipped or set by a card statement (recurring.ts takeOver).
+  // The file would bring back the old amount and the dates already paid, and the
+  // row under a posting cannot be taken away.
+  db.exec(`
+    UPDATE bills SET origin = 'app' WHERE origin = 'acemoney' AND id IN (${CHANGED_BILLS});
+    UPDATE transactions SET origin = 'app' WHERE origin = 'acemoney' AND bill_id IN (SELECT id FROM bills WHERE origin = 'app');`);
+
+  // While what the last import wrote is still here.
+  const { kept, deleted } = passedOver(db, legacy);
+  const before = contents(db, false);
+
+  // Then child-first, so foreign keys never dangle. Only AceMoney-sourced rows are
+  // cleared. Anything entered in this app stays -- re-importing must never eat
+  // the entries made since the last export.
   db.exec(`
     DELETE FROM trades WHERE transaction_id IN (SELECT id FROM transactions WHERE origin = 'acemoney');
     DELETE FROM transaction_tags WHERE transaction_id IN (SELECT id FROM transactions WHERE origin = 'acemoney');
     DELETE FROM transaction_splits WHERE transaction_id IN (SELECT id FROM transactions WHERE origin = 'acemoney');
     DELETE FROM transactions WHERE origin = 'acemoney';
-    DELETE FROM bills WHERE origin = 'acemoney'; DELETE FROM bond_terms;`)
+    DELETE FROM bills WHERE origin = 'acemoney';`);
 
   const currencyById = new Map<number, string>(
     (legacy.prepare('SELECT id, code FROM currencies').all() as Array<{ id: number; code: string }>).map((c) => [
@@ -247,50 +542,38 @@ export function importLedger(db: DB): ImportCounts {
       counts.tags++;
     }
 
+    // The file as it is written here, but for the numbers. A trade in something that is no security here is left out.
+    const inFile = contents(legacy, true);
+    const file: Contents = {
+      bills: inFile.bills,
+      entries: inFile.entries.map((e) => {
+        const security = e.trade && securityByLegacy.get(e.trade.security_id);
+        return {
+          ...e,
+          category_id: e.category_id === null ? null : (categoryId.get(e.category_id) ?? e.category_id),
+          trade: security ? { ...e.trade!, security_id: security } : null,
+        };
+      }),
+    };
+    // The template of a schedule goes by that: all of them have the same uid.
+    const has = (x: Numbers, e: Entry) => (e.bill_id === null ? x.entries.has(e.id) : x.bills.has(e.bill_id));
+    const write: Contents = {
+      bills: file.bills.filter((b) => !kept.bills.has(b.id) && !deleted.bills.has(b.id)),
+      entries: file.entries.filter((e) => {
+        if (has(kept, e)) counts.adopted++;
+        else if (has(deleted, e)) counts.deleted++;
+        else return true;
+        return false;
+      }),
+    };
+    const number = numbersHere(db, file, write, before, kept.entries);
+
     const insBill = db.prepare(
       `INSERT INTO bills (id, uid, next_date, frequency, automatic, number_of_payments, origin)
        VALUES (?, ?, ?, ?, ?, ?, 'acemoney')`,
     );
-    // Bills deleted here on purpose, by the same rule as transactions: the row
-    // is gone, so the decision can only live in its uid.
-    const deletedBillUids = new Set(
-      (db.prepare('SELECT uid FROM deleted_imports').all() as Array<{ uid: string }>).map((r) => r.uid),
-    );
-    // Imported bills the app has since taken over (the statement autopay sets
-    // their amount or skips an occurrence): origin 'app', uid kept. The delete
-    // above left them, and importing them again would collide on their id or
-    // put back what was changed -- so they, and their templates, are skipped.
-    const keptBillUids = new Set(
-      (db.prepare("SELECT uid FROM bills WHERE origin = 'app' AND uid IS NOT NULL").all() as Array<{ uid: string }>).map((r) => r.uid),
-    );
-    const skippedBillIds = new Set<number>();
-    const keptBillIds = new Set<number>();
-    for (const b of legacy
-      .prepare('SELECT id, uid, next_date, frequency, automatic, number_of_payments FROM bills')
-      .all() as Array<{
-      id: number;
-      uid: string;
-      next_date: string;
-      frequency: string;
-      automatic: number;
-      number_of_payments: number;
-    }>) {
-      if (keptBillUids.has(b.uid)) {
-        keptBillIds.add(b.id);
-        continue;
-      }
-      if (deletedBillUids.has(b.uid)) {
-        // Its template transaction has to go too, and cannot be matched on uid:
-        // every template shares 00000000-0000-0000-0000-000000000000. Collect
-        // the legacy bill id and skip by bill_id below -- otherwise the insert
-        // hits the bill_id foreign key and aborts the whole import.
-        skippedBillIds.add(b.id);
-        continue;
-      }
-      // AceMoney writes 0 for "no end date"; this app writes NULL, and reads 0
-      // as "no instalments left". Carrying its 0 across would retire every
-      // imported bill on sight -- both mortgages, the salary, the rosca.
-      insBill.run(b.id, b.uid, b.next_date, b.frequency, b.automatic, b.number_of_payments || null);
+    for (const b of write.bills) {
+      insBill.run(number.bills.get(b.id), b.uid, b.next_date, b.frequency, b.automatic, b.number_of_payments);
       counts.bills++;
     }
 
@@ -302,115 +585,40 @@ export function importLedger(db: DB): ImportCounts {
     const insSplit = db.prepare(
       'INSERT INTO transaction_splits (transaction_id, category_id, amount, comment) VALUES (?, ?, ?, NULL)',
     );
-    // Rows edited in this app were adopted: they kept their AceMoney uid but
-    // are app-owned now. Re-importing them would restore the very value that
-    // was corrected, so they are skipped and counted separately.
-    const adoptedUids = new Set(
-      (
-        db.prepare("SELECT uid FROM transactions WHERE adopted = 1 AND uid IS NOT NULL").all() as Array<{
-          uid: string;
-        }>
-      ).map((r) => r.uid),
-    );
-    const adoptedIds = new Set(
-      (db.prepare('SELECT id FROM transactions WHERE adopted = 1').all() as Array<{ id: number }>).map((r) => r.id),
-    );
-    // Rows deleted here on purpose. The row itself is gone, so the only place
-    // the decision can live is its uid -- restoring it would make the deletion
-    // look like it had silently undone itself.
-    const deletedUids = new Set(
-      (db.prepare('SELECT uid FROM deleted_imports').all() as Array<{ uid: string }>).map((r) => r.uid),
-    );
-    for (const t of legacy
-      .prepare(
-        `SELECT id, uid, date, type, amount, transfer_amount, comment, account_id, state,
-                to_account_id, to_state, category_id, payee_id, bill_id FROM transactions`,
-      )
-      .all() as Array<{
-      id: number;
-      uid: string;
-      date: string;
-      type: string;
-      amount: number;
-      transfer_amount: number | null;
-      comment: string | null;
-      account_id: number;
-      state: string | null;
-      to_account_id: number | null;
-      to_state: string | null;
-      category_id: number | null;
-      payee_id: number | null;
-      bill_id: number | null;
-    }>) {
-      if (t.bill_id !== null && keptBillIds.has(t.bill_id)) {
-        counts.adopted++;
-        adoptedIds.add(t.id);
-        continue;
-      }
-      if (deletedUids.has(t.uid) || (t.bill_id !== null && skippedBillIds.has(t.bill_id))) {
-        counts.deleted++;
-        continue;
-      }
-      if (adoptedUids.has(t.uid) || adoptedIds.has(t.id)) {
-        counts.adopted++;
-        continue;
-      }
-      insTx.run(
-        t.id,
-        t.uid,
-        t.date,
-        t.type,
-        t.amount,
-        t.transfer_amount,
-        t.comment,
-        t.account_id,
-        t.state,
-        t.to_account_id,
-        t.to_state,
-        t.payee_id,
-        t.bill_id,
-      );
-      counts.transactions++;
-      if (t.category_id !== null) {
-        insSplit.run(t.id, categoryId.get(t.category_id) ?? t.category_id, t.amount);
-        counts.splits++;
-      }
-    }
-
     const insTxTag = db.prepare('INSERT INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)');
-    for (const r of legacy.prepare('SELECT transaction_id, tag_id FROM transaction_tags').all() as Array<{
-      transaction_id: number;
-      tag_id: number;
-    }>) {
-      // Same reason as the trades below: an adopted row keeps its tags too.
-      if (adoptedIds.has(r.transaction_id)) continue;
-      insTxTag.run(r.transaction_id, r.tag_id);
-    }
-
     const insTrade = db.prepare(
       'INSERT INTO trades (transaction_id, security_id, type, quantity, price, commission, dividend) VALUES (?, ?, ?, ?, ?, ?, ?)',
     );
-    for (const r of legacy
-      .prepare('SELECT transaction_id, investment_id, type, count, price, commission, dividend FROM investment_transactions')
-      .all() as Array<{
-      transaction_id: number;
-      investment_id: number;
-      type: string;
-      count: string | null;
-      price: string | null;
-      commission: string | null;
-      dividend: string | null;
-    }>) {
-      const sid = securityByLegacy.get(r.investment_id);
-      if (!sid) continue;
-      // The transaction was adopted, so it -- and its trade -- were kept. The
-      // delete above only clears trades belonging to `origin = 'acemoney'` rows,
-      // and an adopted row is `origin = 'app'`, so re-inserting here collided on
-      // the primary key and aborted the whole import. It only took editing a
-      // transaction that had a trade attached, which is an ordinary thing to do.
-      if (adoptedIds.has(r.transaction_id)) continue;
-      insTrade.run(r.transaction_id, sid, r.type, r.count, r.price, r.commission, r.dividend);
-      counts.trades++;
+    for (const e of write.entries) {
+      const id = number.entries.get(e.id)!;
+      insTx.run(
+        id,
+        e.uid,
+        e.date,
+        e.type,
+        e.amount,
+        e.transfer_amount,
+        e.comment,
+        e.account_id,
+        e.state,
+        e.to_account_id,
+        e.to_state,
+        e.payee_id,
+        e.bill_id === null ? null : (number.bills.get(e.bill_id) ?? e.bill_id),
+      );
+      counts.transactions++;
+      if (e.category_id !== null) {
+        insSplit.run(id, e.category_id, e.amount);
+        counts.splits++;
+      }
+      // Tags and trades go with the entry that is written, and with no other. An
+      // adopted one still has its own, which the clearing above leaves alone, and
+      // one deleted here has no row to put them on.
+      for (const tag of e.tags) insTxTag.run(id, tag);
+      if (e.trade) {
+        insTrade.run(id, e.trade.security_id, e.trade.type, e.trade.quantity, e.trade.price, e.trade.commission, e.trade.dividend);
+        counts.trades++;
+      }
     }
   })();
 
@@ -468,7 +676,5 @@ export function importLedger(db: DB): ImportCounts {
   // (salary, distributions, mortgage legs, ...). Existing categories keep the
   // roles they have, so a role removed in the app stays removed.
   counts.roles = applyImportRoles(db, newCategories);
-
-  legacy.close();
   return counts;
 }

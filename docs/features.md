@@ -80,6 +80,11 @@ its source, and the UI shows it.
 **Ledger**
 - Income, expense and transfers (one row per transfer, cross-currency with both amounts),
   a two-level category tree, payees, search. Edits and deletions survive a re-import.
+- **Corrections keep what belongs together.** Editing a memo changes the memo: the links of a
+  coupon to its tax and its transfer, tags, cleared states and split categories stay. Correct
+  a trade's price and its cash leg follows, on its own settlement date. An estimated mortgage
+  split stays marked as an estimate until you correct its amount. What cannot change
+  without contradicting a linked row is locked, and the page says why and what to do instead.
 - **Category roles:** name your categories however you like. Salary, dividends, bond
   coupons, bank interest, broker fees, mortgage principal and interest, reimbursements are
   *roles* you assign (a role can cover a whole subtree); income, tax, mortgage posting and
@@ -95,7 +100,13 @@ its source, and the UI shows it.
   per-account reconciliation against the file after the import, and undo.
 - Recurring bills that **post on confirmation**, never by themselves, with multi-leg
   postings: a mortgage payment writes transfer + principal + interest; a fund savings plan
-  writes the debit and the buy with its share count.
+  writes the debit and the buy with its share count. Each payment is posted once. Undoing the
+  latest posting puts the schedule's date and payments left back as they were; undoing an older
+  one leaves the schedule alone, and that payment can be posted again without using another.
+- **Units and price the wrong way round?** When you enter a fund buy by hand or post a regular
+  purchase, its price is compared with the fund's last quote. Below half or above twice that
+  quote, you see both before anything is saved. Without a quote the purchase is saved, and the
+  page says that its price was not checked. Two funds with similar prices are not told apart.
 - A 30-day cash-flow walk that names the day an account goes negative and by how much.
 - Credit cards: due dates derived from payment history, instalment plans, and a statement
   importer that **reconciles**: read a Taiwanese card statement PDF (CTBC, Taishin, DBS,

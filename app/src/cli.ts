@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { APP_DB, SCHEMA_VERSION, open } from './db.js';
 import { ledgerLocaleAt } from './locale.js';
 import { listSep, setDefaultLocale, t, tc, tn, withLocale } from './i18n/index.js';
+import { ImportRefused } from './import-ledger.js';
 import { MigrationError } from './migrations.js';
 import { allLoans, outstanding, paymentsMade, schedule } from './loans.js';
 import { computeAllocation, type Exposure } from './allocation.js';
@@ -1253,7 +1254,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((e) => {
-  // A refused migration is an instruction to the user, not a crash.
-  console.error(e instanceof MigrationError ? `\n  ${e.message.replace(/\n/g, '\n  ')}\n` : e);
+  // A refused migration or import is an instruction to the user, not a crash.
+  console.error(e instanceof MigrationError || e instanceof ImportRefused ? `\n  ${e.message.replace(/\n/g, '\n  ')}\n` : e);
   process.exit(1);
 });

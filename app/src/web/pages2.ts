@@ -9,6 +9,7 @@ import type { DB } from '../db.js';
 import * as D from '../decimal.js';
 import { bars, compact, esc, legend, lineChart } from './charts.js';
 import { card, note, rowIcon, signClass } from './layout.js';
+import { deleteForm } from './delete-button.js';
 import { fxTable, rateLookup } from '../networth.js';
 import { baseCurrency } from '../base-currency.js';
 import {
@@ -536,6 +537,7 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
           ? ` · <span class="dim">${t('只有「{name}」本身，不含子分類', { name: esc(cat) })}</span>`
           : ''
   }</p>
+${q.get('error') ? note(t('<b>沒有刪除</b>：{error}', { error: esc(q.get('error')!) })) : ''}
 ${missingFx.length ? note(t('<b>合計不完整</b>：找不到 {currencies} 的匯率，該幣別以 0 計入。', { currencies: missingFx.join(listSep()) })) : ''}
 
 <form class="filters" method="get">
@@ -615,11 +617,7 @@ ${table(
     // be removed was sitting right in this list.
     `<span class="nb"><a href="/new?from=${r.id}" class="rowact">${rowIcon('copy', t('以這筆為範本記一筆'))}</a>` +
       ` <a href="/new?edit=${r.id}" class="rowact">${rowIcon('edit', t('修改這筆'))}</a>` +
-      ` <form method="post" action="/delete" style="display:inline"` +
-      ` data-confirm="${esc(t('確定刪除這筆？\n\n{date}　{memo}\n\n刪除無法復原，除非另有備份。', { date: r.date, memo: (r.comment ?? '').slice(0, 30) }))}">` +
-      `<input type="hidden" name="id" value="${r.id}">` +
-      `<input type="hidden" name="back" value="${esc(backTo)}">` +
-      `<button type="submit" class="rowact">${rowIcon('delete')}</button></form></span>`,
+      ` ${deleteForm(db, r, backTo)}</span>`,
   ]),
   ['', '', '', '', '', 'r', '', 'r', ''],
   true,

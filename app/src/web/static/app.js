@@ -428,6 +428,12 @@ document.addEventListener('click', function (e) {
   var msg=i18n(f);
   var acc=document.getElementById('acc'), K='lastAccount';
   var data=function(k, d){ return JSON.parse(f.getAttribute('data-' + k) || d); };
+  /* 'edit': correcting a recorded entry; 'retry': a form the server refused and
+     sent back. Every field already says what it should, blank ones included, so
+     nothing is filled in, cleared or worked out until the user changes it. */
+  var KEEP=f.getAttribute('data-keep');
+  // The stored trade of the entry being corrected.
+  var WAS=data('was', 'null');
   function sync(){
     var t=f.querySelector('input[name=type]:checked').value;
     f.querySelectorAll('.only-transfer').forEach(function(e){e.style.display=t==='transfer'?'':'none'});
@@ -442,17 +448,19 @@ document.addEventListener('click', function (e) {
   var CUR = data('cur', '{}');
   var toAcc=f.querySelector('select[name=toAccountId]'), tfamt=document.getElementById('tfamt'),
       fxh=document.getElementById('fx-hint');
+  // A recorded transfer that says nothing about what arrived: blank leaves it so.
+  var NONE=tfamt && tfamt.getAttribute('data-blank');
   function fxSync(){
     if(!fxh) return;
     var a=CUR[acc.value], b=CUR[toAcc.value];
     var cross = a && b && a !== b;
-    tfamt.required = !!cross;
-    tfamt.placeholder = cross ? msg('實際入帳的 {cur}', {cur: b}) : msg('留空 = 同金額');
+    tfamt.required = !!cross && !NONE;
+    if(!tfamt.disabled) tfamt.placeholder = NONE || (cross ? msg('實際入帳的 {cur}', {cur: b}) : msg('留空 = 同金額'));
     if(!cross){ fxh.textContent=''; return; }
     var out=parseFloat((f.querySelector('input[name=amount]').value||'').replace(/,/g,''));
     var inn=parseFloat((tfamt.value||'').replace(/,/g,''));
     fxh.textContent = ' · ' + a + ' → ' + b +
-      (out>0 && inn>0 ? msg('，1 {a} = {rate} {b}', {a: a, rate: (inn/out).toFixed(4), b: b}) : msg('，必填'));
+      (out>0 && inn>0 ? msg('，1 {a} = {rate} {b}', {a: a, rate: (inn/out).toFixed(4), b: b}) : NONE ? '' : msg('，必填'));
   }
   [acc, toAcc, tfamt, f.querySelector('input[name=amount]')].forEach(function(e){
     if(e){ e.addEventListener('input', fxSync); e.addEventListener('change', fxSync); }
@@ -462,12 +470,12 @@ document.addEventListener('click', function (e) {
   sync();
   fxSync();
   // Remember the account between entries -- most days it is the same one.
-  if(!acc.value){ var last=localStorage.getItem(K); if(last) acc.value=last; }
+  if(!KEEP && !acc.value){ var last=localStorage.getItem(K); if(last) acc.value=last; }
   // Copying a past entry means the amount is the one thing usually changed --
   // preselect it so the first keystroke replaces it.
   var amt=f.querySelector('input[name=amount]');
-  if(amt && amt.value) amt.select();
-  f.addEventListener('submit',function(){ if(acc.value) localStorage.setItem(K,acc.value); });
+  if(!KEEP && amt && amt.value) amt.select();
+  f.addEventListener('submit',function(){ if(KEEP!=='edit' && acc.value) localStorage.setItem(K,acc.value); });
   f.querySelectorAll('.chip').forEach(function(b){
     b.onclick=function(){ document.getElementById('cat').value=b.dataset.cat; };
   });
@@ -485,15 +493,20 @@ document.addEventListener('click', function (e) {
       ss=document.getElementById('tr-sec'), tq=document.getElementById('tr-qty'),
       tp=document.getElementById('tr-price'), tc=document.getElementById('tr-fee'),
       calc=document.getElementById('tr-calc');
-  function num(el){ var v=parseFloat((el.value||'').replace(/,/g,'')); return isNaN(v)?0:v; }
+  function val(s){ var v=parseFloat((s||'').replace(/,/g,'')); return isNaN(v)?0:v; }
+  function num(el){ return val(el.value); }
   function fmt(n){ return n.toLocaleString('en-US',{maximumFractionDigits:2}); }
-  function tradeSync(){
+  // `by` is the control the user changed; there is none on the first run.
+  function tradeSync(by){
     var isInv = INVEST.indexOf(parseInt(acc.value,10)) >= 0;
-    box.hidden = !isInv;
-    if(!isInv){ tt.value=''; }
+    // The trade a recorded entry carries stays in sight and stays in the form:
+    // naming a bank account must not take the holding away without a word. One
+    // that has none and cannot get one (a coupon) has nothing to show here.
+    box.hidden = tt.value ? !isInv && !WAS : !isInv || tt.disabled;
+    if(!isInv && !WAS && (by || !KEEP)){ tt.value=''; }
     var k = KINDS[tt.value];
     // Picking the account usually determines the security: one holding each.
-    if(isInv && !ss.value && ACCSEC[acc.value]) ss.value = ACCSEC[acc.value];
+    if(isInv && !ss.value && ACCSEC[acc.value] && (!KEEP || (by===acc && !WAS))) ss.value = ACCSEC[acc.value];
     [tq,tp,tc].forEach(function(e){ e.closest('label').style.display = k ? '' : 'none'; });
     var fw=document.getElementById('tr-fundwrap');
     if(fw) fw.style.display = (k && k.sign!==0) ? '' : 'none';
@@ -509,7 +522,12 @@ document.addEventListener('click', function (e) {
       // undefined and the warning silently never appeared. (No backticks in this
       // comment -- the whole script is inside a template literal.)
       var fsel = document.getElementById('tr-fund');
-      if(isInv && k && k.sign<0 && held > 0.5 && fsel && fsel.value){
+      if(WAS && WAS.funded){
+        // Its transfer is recorded already; saving corrects that one.
+        ch.innerHTML='';
+      } else if(isInv && k && k.sign!==0 && fsel && fsel.value && CUR[fsel.value]!==CUR[acc.value]){
+        ch.textContent = msg('這兩個帳戶幣別不同（{a}、{b}），程式不知道換匯後的金額，這樣不能存檔。資金來源請選「不撥款」，再另外記一筆轉帳，兩邊都填實際的金額。', {a: CUR[acc.value], b: CUR[fsel.value]});
+      } else if(isInv && k && k.sign<0 && held > 0.5 && fsel && fsel.value){
         ch.innerHTML = msg('<b class="neg">這個帳戶已經有 {cash} {cur} 的現金</b>（週期過帳撥進來的錢還沒用掉）。資金來源選了銀行，存檔會<b>再</b>撥一次 —— 同一筆買進會讓銀行被扣兩次。如果是用帳戶內那筆錢買的，請把資金來源改成「不撥款」。', {cash: info.cash, cur: info.currency});
       } else if(isInv && k && k.sign<0 && held > 0.5){
         ch.innerHTML = '<span class="dim">' + msg('這個帳戶有 {cash} {cur} 現金可用，不會再向銀行撥款。', {cash: info.cash, cur: info.currency}) + '</span>';
@@ -521,45 +539,60 @@ document.addEventListener('click', function (e) {
       // The trade type decides income vs expense; letting them disagree would
       // put a buy on the income side and corrupt every balance.
       var want = f.querySelector('input[name=type][value="'+k.txType+'"]');
-      if(want && !want.checked){ want.checked=true; sync(); }
+      if(want && !want.checked && (!KEEP || by===tt)){ want.checked=true; sync(); }
+      // Brokers round: a recorded total can be a cent off its figures. While the
+      // figures are the recorded ones, so is the total.
+      var kept = WAS && tt.value===WAS.tradeType && num(tq)===val(WAS.quantity) && num(tp)===val(WAS.price) && num(tc)===val(WAS.commission);
+      var fill = by || WAS || !KEEP;
       if(k.amountFromQty){
         var gross = num(tq)*num(tp), fee = num(tc);
-        var total = k.txType==='expense' ? gross+fee : gross-fee;
-        amt.value = total ? total.toFixed(2).replace(/\.00$/,'') : '';
+        var total = kept ? val(WAS.amount) : k.txType==='expense' ? gross+fee : gross-fee;
+        if(fill) amt.value = kept ? WAS.amount : total ? total.toFixed(2).replace(/\.00$/,'') : '';
         amt.readOnly = true;
         // The option reads 「name（CUR）」, or "name (CUR)" in English.
-        var fn = fund && fund.value ? fund.selectedOptions[0].textContent.replace(/(（| \()[^（(]*$/, '') : null;
+        var fn = fund && fund.value && CUR[fund.value]===CUR[acc.value] ? fund.selectedOptions[0].textContent.replace(/(（| \()[^（(]*$/, '') : null;
         calc.textContent = msg('{qty} 股 × {price}', {qty: fmt(num(tq)), price: fmt(num(tp))})+
           (fee ? msg(k.txType==='expense' ? ' ＋ 手續費 {fee}' : ' － 手續費 {fee}', {fee: fmt(fee)}) : '')+
-          msg(' ＝ {total}（金額自動計算）', {total: fmt(total)})+
-          (fn ? msg(k.txType==='expense' ? '，並自動產生 {fund} → 本帳戶 的撥款'
-                                         : '，並自動產生 本帳戶 → {fund} 的入帳', {fund: fn}) : '');
+          msg(kept ? ' ＝ {total}（帳上的金額；改了股數、單價或手續費才會重算）' : ' ＝ {total}（金額自動計算）', {total: fmt(total)})+
+          (WAS && WAS.funded ? msg('，資金轉帳會一起更新')
+            : fn ? msg(k.txType==='expense' ? '，並自動產生 {fund} → 本帳戶 的撥款'
+                                            : '，並自動產生 本帳戶 → {fund} 的入帳', {fund: fn}) : '');
       } else if(k.sign===0){
-        amt.value='0'; amt.readOnly=true;
+        if(fill) amt.value = kept ? WAS.amount : '0';
+        amt.readOnly=true;
         calc.textContent=msg('純股數變動，金額為 0');
       } else {
         amt.readOnly=false;
-        calc.textContent=msg('配息金額請直接填在上面的「金額」；股數與單價不影響金額');
+        calc.textContent=amt.disabled ? '' : msg('配息金額請直接填在上面的「金額」；股數與單價不影響金額');
       }
     } else { amt.readOnly=false; calc.textContent=''; }
   }
   var fund=document.getElementById('tr-fund'), FK='lastFunding';
-  if(fund && !fund.value){ var lf=localStorage.getItem(FK); if(lf) fund.value=lf; }
+  // The bank of last time, until one is chosen here. Only for an account in its currency:
+  // the transfer that pays for the trade has the same amount on both sides.
+  var usual = !KEEP && fund && !fund.value ? localStorage.getItem(FK) : null;
+  function fundSync(){ if(usual) fund.value = CUR[usual]===CUR[acc.value] ? usual : ''; }
+  fundSync();
   if(fund) fund.addEventListener('change', function(){
-    localStorage.setItem(FK, fund.value);
+    usual = null;
+    if(KEEP!=='edit') localStorage.setItem(FK, fund.value);
     // Changing the funding source is exactly when the double-debit warning needs
     // to appear or clear, and tradeSync is what renders it.
-    tradeSync();
+    tradeSync(fund);
   });
   if(box){
-    acc.addEventListener('change', function(){ ss.value=''; tradeSync(); });
-    [tt,tq,tp,tc].forEach(function(e){ e.addEventListener('input', tradeSync); e.addEventListener('change', tradeSync); });
+    acc.addEventListener('change', function(){ if(!WAS) ss.value=''; fundSync(); tradeSync(acc); });
+    [tt,tq,tp,tc].forEach(function(e){
+      function changed(){ tradeSync(e); }
+      e.addEventListener('input', changed); e.addEventListener('change', changed);
+    });
     tradeSync();
     // Arriving from a holding's 買入／賣出 button, the account and trade type are
     // already chosen and the amount field is read-only -- autofocus would park
     // the cursor somewhere that cannot be typed into. 股數 is the first thing
-    // actually left to fill in.
-    if(tt.value && amt.readOnly) tq.focus();
+    // actually left to fill in. (Without autofocus the page has something to say
+    // above the form, and the cursor stays out of it.)
+    if(tt.value && amt.readOnly && amt.getAttribute('autofocus')!==null) tq.focus();
   }
 })();
 

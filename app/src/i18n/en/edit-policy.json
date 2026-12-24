@@ -1,0 +1,41 @@
+{
+  "這筆分在 {n} 個分類。這裡能改日期、收付款人與備註；金額、帳戶、類型與分類不能改，因為表單一次只能填一個分類。要改那些，請刪除這筆，再按分類各記一筆。": {
+    "one": "This entry has {n} category, for a part of its amount. Date, payee and memo can be changed here; amount, account, type and category cannot, because the form holds one category for the whole amount. To change those, delete the entry and record one per category.",
+    "other": "This entry is split across {n} categories. Date, payee and memo can be changed here; amount, account, type and category cannot, because the form holds one category for the whole amount. To change those, delete the entry and record one per category."
+  },
+  "這筆記著一筆投資交易（{security}），程式靠它知道錢是哪個標的的，在這裡修改會保留它。標的、交易類型、股數與單價不能在這裡改，請刪除這筆，再重新入帳。": "This entry carries an investment trade ({security}), which says which holding the money belongs to; an edit here keeps it. Security, trade type, quantity and price cannot be changed here: delete the entry and post it again.",
+  "這筆買賣和資金轉帳 #{id} 是一起的：股數、單價、手續費或帳戶改了，轉帳會一起改；轉帳在另一天（例如交割日）時，日期保留。金額由股數、單價與手續費算出。買進和賣出不能互換，請刪除整組再重新記錄。": "This trade and its funding transfer #{id} go together: a change to quantity, price, commission or account changes the transfer too. A transfer dated another day (the settlement date, for example) keeps its date. The amount follows from quantity, price and commission. A buy cannot become a sell, or a sell a buy: delete both rows and record it again.",
+  "這筆買賣的資金轉帳 #{id} 兩邊金額不同（跨幣別，或途中扣了費用），程式算不出另一邊的新金額。這裡能改日期、標的、分類、收付款人與備註。股數、單價、手續費或帳戶要改，請刪除整組再重新記錄。": "The two sides of this trade's funding transfer #{id} differ (two currencies, or a fee on the way), so the new amount of the other side is not known. Date, security, category, payee and memo can be changed here. To change quantity, price, commission or account, delete both rows and record it again.",
+  "這是買賣 #{id} 的資金轉帳。這裡能改日期（例如改成交割日）、收付款人與備註。金額與帳戶跟著那筆買賣：請改 #{id}，這裡會一起更新。": "This is the funding transfer of trade #{id}. Date (the settlement date, for example), payee and memo can be changed here. Amount and accounts follow the trade: edit #{id}, and this row is updated with it.",
+  "這是一次配息或票息的入帳（共 {n} 列，一起記、一起刪）。這裡只能改收付款人與備註。金額、日期或帳戶要改，請刪除這次入帳（刪任何一列都會整組刪除），再重新入帳。": {
+    "one": "This is a dividend or coupon posting ({n} row). Only payee and memo can be changed here. To change amount, date or account, delete the posting and post it again.",
+    "other": "This is a dividend or coupon posting ({n} rows, recorded together and deleted together). Only payee and memo can be changed here. To change amount, date or account, delete the posting (deleting any row deletes them all) and post it again."
+  },
+  "這筆原本連著另一筆（例如買賣的資金轉帳），現在那個連結不在了，程式不會猜是哪一筆。這裡只能改收付款人與備註。其他要改，請刪除這筆和原本連著的那筆，再重新記錄。": "This entry was linked to another one (a trade's funding transfer, for example). That link is gone, and which entry it was is not guessed. Only payee and memo can be changed here. To change anything else, delete this entry and the one it belonged to, and record them again.",
+  "這筆和其他列是一起記的（共 {n} 列，例如再投入的配息，或帶手續費的買賣）。這裡只能改收付款人與備註。其他要改，請刪除整組（刪任何一列都會整組刪除），再重新記錄。": {
+    "one": "This entry was recorded as a group ({n} row). Only payee and memo can be changed here. To change anything else, delete it and record it again.",
+    "other": "This entry was recorded together with others ({n} rows, such as a reinvested dividend or a trade with its fee). Only payee and memo can be changed here. To change anything else, delete the group (deleting any row deletes them all) and record it again."
+  },
+  "這筆是週期收支過帳的。金額、日期、帳戶與分類可以更正，它仍然是這一期的過帳；類型不能改。": "This entry was posted from a recurring bill. Amount, date, account and category can be corrected, and it stays the posting of this period; the type cannot be changed.",
+  "這是定期定額的買進，扣款是 #{id}。這裡能改股數、單價、手續費、收付款人與備註，扣款不會跟著動。日期、帳戶或標的要改，請復原這次過帳，再重新過帳。": "This is the purchase of a monthly fund investment; its debit is #{id}. Quantity, price, commission, payee and memo can be changed here, and the debit stays as it is. To change date, account or security, undo the posting and post it again.",
+  "這是定期定額過帳的兩列之一：扣款 #{cash}、買進 #{trade}。扣款沒有記下「轉入金額」，不知道投資帳戶實際收到多少，就檢查不了買進金額有沒有打錯，所以這裡只能改收付款人與備註。其他要改，請復原這次過帳，再重新過帳，或分成轉帳和買進兩筆重記，這樣就會有轉入金額。": "This is one of the two rows of a monthly fund investment: the debit #{cash} and the purchase #{trade}. The debit has no “Amount received” on record. Without knowing what arrived in the investment account, nothing tells whether another cost is a typo, so only payee and memo can be changed here. To change anything else, undo the posting and post it again, or record it again as a transfer and a purchase, so that the amount received is on record.",
+  "這是定期定額的扣款，買進是 #{id}。這裡只能改收付款人與備註；股數、單價與手續費請改 #{id}。扣款金額、日期或帳戶要改，請復原這次過帳，再重新過帳。": "This is the debit of a monthly fund investment; its purchase is #{id}. Only payee and memo can be changed here; edit #{id} for quantity, price and commission. To change the amount debited, the date or an account, undo the posting and post it again.",
+  "這是房貸過帳的三列之一：轉帳 #{cash}、本金 #{principal}、利息 #{interest}。每一列的金額都可以照銀行帳單更正，另外兩列不會跟著改。日期、帳戶或分類要改，請復原這次過帳，再重新過帳。": "This is one of the three rows of a mortgage payment: transfer #{cash}, principal #{principal}, interest #{interest}. The amount of each can be corrected from the bank statement; the other two do not follow. To change date, account or category, undo the posting and post it again.",
+  "這次過帳的列對不起來（找到 {n} 列）：房貸要有轉帳、本金、利息三列，定期定額要有扣款、買進兩列。程式不會猜缺了或多了哪一筆，所以這裡只能改收付款人與備註。金額要更正，請另外記一筆差額。": {
+    "one": "The rows of this posting do not make a whole one ({n} row found): a mortgage payment has a transfer, a principal and an interest row, a monthly fund investment a debit and a purchase. Which row is missing or extra is not guessed, so only payee and memo can be changed here. To correct an amount, record an entry for the difference.",
+    "other": "The rows of this posting do not make a whole one ({n} rows found): a mortgage payment has a transfer, a principal and an interest row, a monthly fund investment a debit and a purchase. Which row is missing or extra is not guessed, so only payee and memo can be changed here. To correct an amount, record an entry for the difference."
+  },
+  "這筆在你打開之後被改過了。請對照帳本現在的內容，確認要改成你填的再存一次。": "This entry was changed after you opened it. Compare what you entered with what the ledger has now, and save again to replace it.",
+  "這裡不能改{fields}。": "This cannot be changed here: {fields}. ",
+  "同一個週期收支在 {date} 已經有另一次過帳（#{id}），兩次不能記在同一天。": "The same recurring bill already has a posting on {date} (#{id}); two of them cannot share a day.",
+  "改成這個帳戶，這次過帳就會變成另一種交易（例如繳房貸或買基金）。請復原這次過帳，改好週期收支再過帳。": "With this account the posting would become another kind of transaction (a mortgage payment or a fund purchase, for example). Undo the posting, change the recurring bill, and post it again.",
+  "買賣要記在投資帳戶，「{name}」不是。": "A trade belongs in an investment account; “{name}” is not one.",
+  "只有股數變動的交易沒有金額。": "A trade that only moves units has no amount.",
+  "這筆的金額由股數、單價與手續費算出，是 {total}，和填的 {amount} 不同。請改股數、單價或手續費。": "The amount of this trade follows from quantity, price and commission: {total}, not the {amount} entered. Change quantity, price or commission instead.",
+  "這筆轉帳兩邊的金額不同，改了「金額」就要一起填「轉入金額」。": "The two sides of this transfer differ: when “Amount” changes, “Amount received” has to be given too.",
+  "「{name}」是 {b} 帳戶，帳上的金額是 {a}，不能照用。請一起填 {b} 的「{field}」。": "“{name}” is a {b} account; the amount on record is in {a} and cannot be carried over. Give “{field}” in {b} as well.",
+  "這筆買賣連著一筆資金轉帳，資金帳戶不能留空。要拿掉轉帳，請刪除整組再重新記錄。": "This trade has a funding transfer, so its funding account cannot be blank. To drop the transfer, delete both rows and record the trade again.",
+  "「{holding}」和「{bank}」幣別不同（{a}、{b}），程式不知道換匯後的金額。": "“{holding}” and “{bank}” are in different currencies ({a}, {b}), and the converted amount is not known.",
+  "請刪除整組，把買賣和轉帳分開記。": " Delete both rows and record the trade and the transfer separately.",
+  "原本的分類是「{role}」，程式靠它認得這筆錢。換上的分類也要有這個角色，可以在「分類設定」指定。": "The category of this entry has the role “{role}”, which is how this money is recognised. Its new category needs that role too; assign it on the Category roles page."
+}

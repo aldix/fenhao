@@ -12,7 +12,7 @@ import { computeAllocation, fxSensitivity } from '../allocation.js';
 import { isDate } from '../edits.js';
 import { bondMissing, bondTotals, bondViews } from '../bonds.js';
 import { dueCoupons, listCouponSkips, type DueCoupon } from '../coupons.js';
-import { postedGroups, type PostedGroup } from '../entry.js';
+import { deleteKey, postedGroups, type PostedGroup } from '../entry.js';
 import { netWorthCurve, type CurvePoint } from '../curve.js';
 import { dividendCalendar, payLags, type CalendarRow } from '../dividends.js';
 import { policyPerformance } from '../insurance.js';
@@ -1449,6 +1449,7 @@ function postedPanel(db: DB, classes: string[], title: string, back: string, mon
                  g.rows > 1 ? tn('會一併刪掉 {n} 筆（含撥進銀行那一腿）。', g.rows) : ''
                ))}">
            <input type="hidden" name="id" value="${g.id}">
+           <input type="hidden" name="key" value="${deleteKey(db, g.id)}">
            <input type="hidden" name="back" value="${esc(back)}">
            <button type="submit" class="rowact">${rowIcon('delete')}</button></form>`,
       ]),

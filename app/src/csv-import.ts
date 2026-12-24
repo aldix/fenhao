@@ -661,27 +661,31 @@ export function listBatches(db: DB, limit = 20, kind = 'csv'): BatchRow[] {
  * Remove every entry the batch wrote and that still exists, through
  * `deleteEntry` (dependent rows first). Payees and categories it created stay:
  * other entries may use them by now, and an unused one costs nothing.
+ *
+ * All of them or none. An entry that cannot be deleted refuses the whole undo,
+ * and the batch stays as it is, to be undone once that is sorted out. Whether it
+ * was undone already is read under the write lock: of two requests, one undoes it.
  */
 export function undoBatch(db: DB, batchId: number): { ok: boolean; removed?: number; error?: string } {
-  const b = db.prepare('SELECT id, undone_at FROM import_batches WHERE id = ?').get(batchId) as
-    | { id: number; undone_at: string | null }
-    | undefined;
-  if (!b) return { ok: false, error: t('找不到這批匯入') };
-  const ids = (db.prepare('SELECT id FROM transactions WHERE import_batch = ?').all(batchId) as Array<{ id: number }>).map(
-    (r) => r.id,
-  );
   try {
-    db.transaction(() => {
-      for (const id of ids) {
-        const r = deleteEntry(db, id);
-        if (!r.ok) throw new Error(r.error ?? t('無法刪除 #{id}', { id }));
-      }
-      db.prepare('UPDATE import_batches SET undone_at = ? WHERE id = ?').run(new Date().toISOString(), batchId);
-    })();
+    const removed = db
+      .transaction(() => {
+        const b = db.prepare('SELECT undone_at FROM import_batches WHERE id = ?').get(batchId) as { undone_at: string | null } | undefined;
+        if (!b) throw new Error(t('找不到這批匯入'));
+        if (b.undone_at) throw new Error(t('這批已經撤銷過了'));
+        const ids = (db.prepare('SELECT id FROM transactions WHERE import_batch = ?').all(batchId) as Array<{ id: number }>).map((r) => r.id);
+        for (const id of ids) {
+          const r = deleteEntry(db, id);
+          if (!r.ok) throw new Error(r.error ?? t('無法刪除 #{id}', { id }));
+        }
+        db.prepare('UPDATE import_batches SET undone_at = ? WHERE id = ?').run(new Date().toISOString(), batchId);
+        return ids.length;
+      })
+      .immediate();
+    return { ok: true, removed };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
-  return { ok: true, removed: ids.length };
 }
 
 // ---------------------------------------------------------------------------

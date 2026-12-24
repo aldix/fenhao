@@ -8,6 +8,7 @@
   "手續費比配息還多，請確認金額": "The fee exceeds the distribution; check the amounts",
   "找不到這檔證券的持有帳戶": "No account holds this security",
   "找不到要匯入的銀行帳戶": "Bank account to pay into not found",
+  "配息是 {a}，匯入帳戶是 {b} —— 請選同幣別的帳戶": "The dividend is in {a} but the account is in {b} — choose an account in the same currency",
   "{name} {date} 除息": "{name} ex-dividend {date}",
   "除權除息預告表": "Ex-dividend announcements (TWSE/TPEx)"
 }

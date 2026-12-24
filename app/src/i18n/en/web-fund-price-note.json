@@ -1,0 +1,10 @@
+{
+  "這筆買進：{price} × {units} 股（{date}）": "This purchase: {price} × {units} units ({date})",
+  "基金的報價：{price}（{date}，來源：{source}）": "The fund's quote: {price} ({date}, source: {source})",
+  "單價不到報價的一半，或超過兩倍，會先問一次。常見的原因是股數和單價填反了，或填成另一檔基金的數字。": "A price below half or above twice the quote is asked about first. Usually quantity and price were entered the wrong way round, or they are another fund's figures.",
+  "<b>帳上已經有一樣的買進</b>（{list}），再存就會多一筆。": "<b>The same purchase is on record already</b> ({list}); saving again adds another one.",
+  "<b>單價沒有核對</b>：「{fund}」在 {date} 以前（含當天）沒有報價可以比。": "<b>The price was not checked</b>: there is no quote of “{fund}” on or before {date} to compare it with.",
+  "<b>單價沒有核對</b>：「{fund}」的報價是 {a}，這個帳戶記的是 {b}，不能直接比。": "<b>The price was not checked</b>: “{fund}” is quoted in {a} and this account is in {b}, so the two cannot be compared directly.",
+  "這筆照你填的記下了，請自己和對帳單對一次。": "The purchase is recorded as you typed it; please check it against the statement.",
+  "也可以<a href=\"/prices/edit?security={id}\">補一個報價</a>，下次就會比。": " You can also <a href=\"/prices/edit?security={id}\">add a quote</a>, and the next one will be compared."
+}

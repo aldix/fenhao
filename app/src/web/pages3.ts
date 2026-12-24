@@ -18,19 +18,31 @@ import { QUOTE_SOURCES, SECURITY_CLASSES, accountPrefixes } from '../securities.
 import { accountAssertionsCard } from './health-page.js';
 import { ENV_VAR, feedFor, sourceEnabled } from '../sources.js';
 import { allLoans, outstanding } from '../loans.js';
-import { occurrences } from '../recurring.js';
+import { occurrences, ownUid, undoPlan } from '../recurring.js';
 import {
   APP_CATEGORY_BASE,
   TRADE_ACCOUNT_CLASSES,
   TRADE_KINDS,
+  addEntry,
   categoryUsage,
+  createCategory,
   frequentCategories,
-  missingCategoryName,
+  isTradeAccount,
   repeatTemplates,
+  resolveCategory,
+  tidyCategoryName,
+  typedNumber,
+  writeError,
+  type EntryInput,
+  type EntryResult,
   type Template,
 } from '../entry.js';
+import { EDIT_FIELDS, editPolicy, fieldLabel, mortgageGap, type EditField, type EditPolicy, type EntryEdit } from '../edit-policy.js';
+import type { EntryRow } from '../entry-group.js';
+import { askingFundPrice, type FundPrice } from '../fund-price.js';
 import { shortfalls, type Shortfall } from '../actions.js';
 import { cashBalances, fxTable, latestPrices, netWorthFrom, shareCounts } from '../networth.js';
+import { atOneMoment } from '../memo.js';
 import { baseCurrency } from '../base-currency.js';
 import { propertyValues, valuations } from '../property.js';
 import { accrual, accrualCoupon } from '../rates.js';
@@ -38,7 +50,10 @@ import { allStructured, periodCoupon, underlyings } from '../structured.js';
 import { nextCouponDate } from '../risk.js';
 import { holdingDetails, positionDistributions, positionPerformance } from '../performance.js';
 import { compact, esc, legend, lineChart } from './charts.js';
+import type { ConfigResult } from './config-pages.js';
 import { card, note, rowIcon, signClass } from './layout.js';
+import { deleteForm, scheduleNote, standingWords } from './delete-button.js';
+import { priceNote, priceQuestion } from './fund-price-note.js';
 import { N_, jsMessages, listSep, t, tc, tn } from '../i18n/index.js';
 
 const money = (d: D.Dec, dp = 0): string => D.format(d, dp);
@@ -1805,6 +1820,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
 <p class="sub">${esc(a.className)}${a.bank ? ` · ${esc(a.bank)}` : ''} · ${esc(a.currency)}${a.is_closed ? ` · ${t('已關閉')}` : ''}${
     a.comment ? ` · ${esc(a.comment)}` : ''
   } · <a href="/account/edit?id=${a.id}">${t('編輯')}</a> · <a href="/accounts">${t('回帳戶列表')}</a></p>
+${q.get('error') ? note(t('<b>沒有刪除</b>：{error}', { error: esc(q.get('error')!) })) : ''}
 ${tradeButtons}
 
 <section class="card"><div class="hero">
@@ -1942,11 +1958,7 @@ ${card(
       // happened to be looking at it from.
       `<a href="/new?from=${row.id}" class="rowact">${rowIcon('copy', t('以這筆為範本記一筆'))}</a>` +
         ` <a href="/new?edit=${row.id}" class="rowact">${rowIcon('edit')}</a>` +
-        ` <form method="post" action="/delete" style="display:inline"` +
-        ` data-confirm="${esc(t('確定刪除這筆？\n\n{date}　{memo}\n\n刪除無法復原，除非另有備份。', { date: row.date, memo: (row.comment ?? '').slice(0, 30) }))}">` +
-        `<input type="hidden" name="id" value="${row.id}">` +
-        `<input type="hidden" name="back" value="/account?id=${id}">` +
-        `<button type="submit" class="rowact">${rowIcon('delete')}</button></form>`,
+        ` ${deleteForm(db, row, `/account?id=${id}`)}`,
     ]),
     ['', '', '', '', 'r', ''],
   ) +
@@ -1968,6 +1980,7 @@ const NEW_ENTRY_JS = [
   N_('，必填'),
   N_('<b class="neg">這個帳戶已經有 {cash} {cur} 的現金</b>（週期過帳撥進來的錢還沒用掉）。資金來源選了銀行，存檔會<b>再</b>撥一次 —— 同一筆買進會讓銀行被扣兩次。如果是用帳戶內那筆錢買的，請把資金來源改成「不撥款」。'),
   N_('這個帳戶有 {cash} {cur} 現金可用，不會再向銀行撥款。'),
+  N_('這兩個帳戶幣別不同（{a}、{b}），程式不知道換匯後的金額，這樣不能存檔。資金來源請選「不撥款」，再另外記一筆轉帳，兩邊都填實際的金額。'),
   N_('{qty} 股 × {price}'),
   N_(' ＋ 手續費 {fee}'),
   N_(' － 手續費 {fee}'),
@@ -1976,21 +1989,311 @@ const NEW_ENTRY_JS = [
   N_('，並自動產生 本帳戶 → {fund} 的入帳'),
   N_('純股數變動，金額為 0'),
   N_('配息金額請直接填在上面的「金額」；股數與單價不影響金額'),
+  N_(' ＝ {total}（帳上的金額；改了股數、單價或手續費才會重算）'),
+  N_('，資金轉帳會一起更新'),
 ];
 
-/** The refused entry named a category that does not exist (entry.ts resolveCategory). */
-const categoryMissing = (error: string): boolean => missingCategoryName(error) !== null;
+/** An entry form the server refused: the page is shown again with what was typed in it. */
+export interface RefusedEntry {
+  form: URLSearchParams;
+  error: string;
+  /** An edit: the entry changed after the form was opened. */
+  stale?: boolean;
+  /** A fund buy whose price is far from the fund's quote: saved once it is confirmed. */
+  price?: FundPrice;
+}
 
-export function newEntryPage(db: DB, q: URLSearchParams): string {
+/** An edit names its entry. When the id is blank or missing it is still an edit, one that finds nothing. */
+const isEdit = (form: URLSearchParams): boolean => form.has('id') || form.has('rev');
+
+/**
+ * What the form was used to change. A field the page did not offer was not sent
+ * and is left out, so it keeps its value; one that was sent is judged by the
+ * rule, also when the page had it locked.
+ */
+function editFromForm(form: URLSearchParams): EntryEdit {
+  const text = (k: string) => (form.has(k) ? form.get(k)! : undefined);
+  const id = (k: string) => (form.has(k) ? Number(form.get(k)) : undefined);
+  return {
+    id: Number(form.get('id') || NaN),
+    rev: form.get('rev'),
+    type: text('type') as EntryInput['type'] | undefined,
+    date: text('date'),
+    amount: text('amount'),
+    accountId: id('accountId'),
+    toAccountId: id('toAccountId'),
+    transferAmount: text('transferAmount'),
+    categoryName: text('categoryName'),
+    payeeId: id('payeeId'),
+    comment: text('comment'),
+    trade: {
+      tradeType: text('tradeType'),
+      securityId: id('securityId'),
+      quantity: text('quantity'),
+      price: text('price'),
+      commission: text('commission'),
+      fundingAccountId: id('fundingAccountId'),
+    },
+  };
+}
+
+/** Save what the form says: a correction of the entry it names, or a new entry. */
+function saveForm(db: DB, form: URLSearchParams): EntryResult {
+  if (isEdit(form)) return addEntry(db, editFromForm(form));
+  const type = (form.get('type') ?? 'expense') as EntryInput['type'];
+  // The category field is hidden for a transfer, which has none.
+  const cat = type === 'transfer' ? { id: null } : resolveCategory(db, form.get('categoryName'));
+  if (cat.error) return { ok: false, error: cat.error };
+  return addEntry(db, {
+    date: form.get('date') ?? '',
+    type,
+    accountId: Number(form.get('accountId') ?? 0),
+    amount: form.get('amount') ?? '',
+    toAccountId: form.get('toAccountId') ? Number(form.get('toAccountId')) : null,
+    transferAmount: form.get('transferAmount') || null,
+    categoryId: cat.id,
+    payeeId: form.get('payeeId') ? Number(form.get('payeeId')) : null,
+    comment: form.get('comment'),
+    trade: form.get('tradeType')
+      ? {
+          tradeType: form.get('tradeType')!,
+          securityId: Number(form.get('securityId') ?? 0),
+          quantity: form.get('quantity'),
+          price: form.get('price'),
+          commission: form.get('commission'),
+          fundingAccountId: form.get('fundingAccountId') ? Number(form.get('fundingAccountId')) : null,
+        }
+      : null,
+  });
+}
+
+/**
+ * A category that does not exist yet is to be added: by the button that says so
+ * or, when the price was asked about after that, by the name it was said for.
+ */
+const addsCategory = (form: URLSearchParams): boolean => form.has('newCategory') || (form.has('agreedCategory') && form.get('agreedCategory') === form.get('categoryName'));
+
+/** Create the category the form names if there is none, and save with it: both, or neither. */
+function saveWithCategory(db: DB, form: URLSearchParams): EntryResult {
+  let r: EntryResult = { ok: false };
+  const refused = new Error('refused');
+  try {
+    db.transaction(() => {
+      const named = new URLSearchParams(form);
+      const missing = () => form.get('type') !== 'transfer' && !!resolveCategory(db, named.get('categoryName')).error;
+      if (missing()) named.set('categoryName', tidyCategoryName(form.get('categoryName')));
+      const made = missing() ? createCategory(db, named.get('categoryName')) : null;
+      r = made && !made.ok ? { ok: false, error: made.error } : saveForm(db, named);
+      if (!r.ok) throw refused;
+    }).immediate();
+  } catch (e) {
+    if (e !== refused) return { ok: false, error: writeError(e) };
+  }
+  return r;
+}
+
+/**
+ * The entry form: records an entry, or corrects the one it names. An edit whose
+ * entry is gone is refused and never becomes a new entry. A refusal renders the
+ * form again with what was typed (422); nothing typed goes into a URL.
+ */
+export function entryPost(db: DB, form: URLSearchParams): ConfigResult {
+  const r = askingFundPrice(db, { seen: form.get('priceSeen'), editing: isEdit(form) ? Number(form.get('id')) || null : null }, () =>
+    addsCategory(form) ? saveWithCategory(db, form) : saveForm(db, form),
+  );
+  if (!r.ok)
+    return {
+      status: 422,
+      title: N_('記一筆'),
+      body: atOneMoment(db, () => newEntryPage(db, new URLSearchParams(), { form, error: r.error ?? t('未知錯誤'), stale: r.stale, price: r.price })),
+    };
+  // POST/redirect/GET: a refresh after saving must not record the entry twice.
+  const bought = r.price && !r.price.quote ? `&bought=${r.id}` : '';
+  if (!isEdit(form)) return { redirect: `/new?saved=${Number(form.get('accountId') ?? 0)}${bought}` };
+  const on = (db.prepare('SELECT account_id AS a FROM transactions WHERE id = ?').get(r.id) as { a: number }).a;
+  return { redirect: `/new?saved=${on}&entry=${r.id}${bought}` };
+}
+
+/** The category form on the entry page. The name goes back in the page, not in a URL. */
+export function categoryPost(db: DB, form: URLSearchParams): ConfigResult {
+  const name = form.get('fullName') ?? '';
+  const r = createCategory(db, name);
+  if (r.ok) return { redirect: `/new?cat=${r.id}` };
+  return { status: 422, title: N_('記一筆'), body: atOneMoment(db, () => newEntryPage(db, new URLSearchParams(), undefined, { name, error: r.error ?? t('未知錯誤') })) };
+}
+
+const typeLabel = (type: string): string => (type === 'expense' ? t('支出') : type === 'income' ? t('收入') : t('轉帳'));
+
+/** A field's value as a person reads it: names for ids, labels for codes. */
+function shownValue(db: DB, f: EditField, v: string): string {
+  const name = (from: 'accounts' | 'payees' | 'securities') =>
+    (db.prepare(`SELECT name FROM ${from} WHERE id = ?`).get(Number(v)) as { name: string } | undefined)?.name ?? v;
+  if (!v) return '';
+  switch (f) {
+    case 'type':
+      return ['expense', 'income', 'transfer'].includes(v) ? typeLabel(v) : v;
+    case 'accountId':
+    case 'toAccountId':
+    case 'fundingAccountId':
+      return name('accounts');
+    case 'payeeId':
+      return name('payees');
+    case 'securityId':
+      return name('securities');
+    case 'tradeType':
+      return TRADE_KINDS[v] ? t(TRADE_KINDS[v].label) : v;
+    case 'amount':
+    case 'transferAmount':
+    case 'quantity':
+    case 'price':
+    case 'commission': {
+      // 1,000 and 1000.00 are one number.
+      const n = typedNumber(v);
+      return /^\d+(\.\d+)?$/.test(n) ? D.toString(D.parse(n), 9).replace(/\.?0+$/, '') : v;
+    }
+    default:
+      return v;
+  }
+}
+
+/**
+ * An edit with nothing to edit: no such entry, or a recurring bill's template.
+ * It offers no form, which would record a new entry, and gives back what was
+ * typed so that it is not lost.
+ */
+function nothingToEdit(db: DB, template: boolean, refused?: RefusedEntry): string {
+  const typed = refused ? EDIT_FIELDS.map((f) => [esc(fieldLabel(f)), esc(shownValue(db, f, refused.form.get(f) ?? ''))]).filter((r) => r[1]) : [];
+  return `
+<h1>${t('修改這筆')}</h1>
+<p class="sub"><a href="/new">${t('改記新的一筆')}</a> · <a href="/transactions">${t('看所有交易')}</a></p>
+${note(
+  (refused ? `<b>${t('沒有存檔')}</b>${t('：')}` : '') +
+    (template
+      ? `${t('這是週期收支的樣板，請到「週期收支」頁修改')} · <a href="/recurring">${t('週期收支')}</a>`
+      : t('找不到這筆交易。它可能已經刪除，或是連結不對。')),
+)}
+${typed.length ? card(t('你剛才填的內容'), table([t('欄位'), t('內容')], typed)) : ''}`;
+}
+
+/** The rows recorded together with the one being edited, that one included. */
+function groupTable(db: DB, p: EditPolicy): string {
+  const account = db.prepare('SELECT name, currency FROM accounts WHERE id = ?');
+  const category = db.prepare('SELECT full_name AS n FROM categories WHERE id = ?');
+  const on = (id: number) => account.get(id) as { name: string; currency: string } | undefined;
+  const amount = (minor: number, id: number) => `${money(D.fromMinor(minor), 2)} ${esc(on(id)?.currency ?? '')}`;
+  return table(
+    ['', t('日期'), t('類型'), tc('field', '帳戶'), t('分類'), t('備註'), t('金額')],
+    p.group.rows.map((r) => {
+      const kind = TRADE_KINDS[p.group.trades.get(r.id)?.type ?? ''];
+      const cats = p.group.splits.get(r.id)!.map((x) => (category.get(x.category_id) as { n: string } | undefined)?.n ?? t('（未分類）'));
+      return [
+        r === p.row ? `<b>#${r.id}</b>` : `<a href="/new?edit=${r.id}">#${r.id}</a>`,
+        `<span class="nb">${esc(r.date)}</span>`,
+        `<span class="nb">${esc(kind ? t(kind.label) : typeLabel(r.type))}</span>`,
+        esc(on(r.account_id)?.name ?? '') + (r.to_account_id ? ` → ${esc(on(r.to_account_id)?.name ?? '')}` : ''),
+        esc(cats.join(listSep())),
+        `<span class="dim">${esc(r.comment ?? '')}</span>`,
+        amount(r.amount, r.account_id) +
+          (!r.to_account_id || r.transfer_amount === r.amount ? '' : ` → ${r.transfer_amount === null ? t('沒有記錄') : amount(r.transfer_amount, r.to_account_id)}`),
+      ];
+    }),
+    ['', '', '', '', '', '', 'r'],
+  );
+}
+
+/**
+ * On the edit page of a row that a recurring bill posted: taking the posting
+ * back. Where the schedule cannot be put back, only the entries can go. That is
+ * a choice of its own, made here with the rows and the schedule in view.
+ */
+function undoCard(db: DB, p: EditPolicy): string {
+  const plan = undoPlan(db, p.row.id);
+  if (!plan || plan.problem) return '';
+  const n = plan.rows.length;
+  const schedule = `<a href="/recurring/edit?id=${plan.billId}">${t('排程的修改頁')}</a>`;
+  const words = plan.entriesOnly
+    ? `<div>${t('這次過帳是在程式開始記下排程變動之前寫的。過帳前排程停在哪一天、還剩幾期，帳本裡查不到，程式不會用猜的，所以不能整個復原。')}</div>` +
+      `<div>${t('可以只刪這次過帳的帳目。<b>排程維持不變</b>：下次 {at}。', { at: standingWords(plan.now!) })}</div>` +
+      `<div class="dim tiny">${t('要讓這一期再次到期，刪完再到{page}把下次日期和剩餘期數改回去。', { page: schedule })}</div>`
+    : `<div>${plan.period ? t('這是 {period} 那一期。', { period: esc(plan.period) }) : ''}${esc(scheduleNote(plan))}</div>`;
+  const ask =
+    t('刪掉 {date} 這次過帳？', { date: p.row.date }) +
+    (n > 1 ? tn('會一併刪掉 {n} 筆。', n) : '') +
+    (plan.entriesOnly ? t('排程維持不變：下次 {at}。', { at: standingWords(plan.now!) }) : scheduleNote(plan));
+  return `<div data-static-omit>${card(
+    t('復原這次過帳'),
+    note(words) +
+      groupTable(db, p) +
+      `<form method="post" action="/recurring/unpost" style="margin-top:12px" data-confirm="${esc(ask)}">
+         <input type="hidden" name="id" value="${p.row.id}">
+         <input type="hidden" name="key" value="${plan.key}">
+         ${plan.entriesOnly ? '<input type="hidden" name="entriesOnly" value="1">' : ''}
+         <button type="submit">${plan.entriesOnly ? tn('只刪這 {n} 筆帳目，排程不動', n) : t('刪掉這次過帳')}</button>
+       </form>`,
+    undefined,
+    'undo',
+  )}</div>`;
+}
+
+/** Each category of an entry that has several. */
+function splitTable(db: DB, p: EditPolicy): string {
+  const category = db.prepare('SELECT full_name AS n FROM categories WHERE id = ?');
+  return table(
+    [t('分類'), t('備註'), t('金額')],
+    p.splits.map((x) => [
+      esc((category.get(x.category_id) as { n: string } | undefined)?.n ?? t('（未分類）')),
+      `<span class="dim">${esc(x.comment ?? '')}</span>`,
+      money(D.fromMinor(x.amount), 2),
+    ]),
+    ['', '', 'r'],
+  );
+}
+
+/** A mortgage payment whose principal and interest do not add up to what was paid, as after correcting one of them. */
+function mortgageNote(db: DB, p: EditPolicy): string {
+  const gap = mortgageGap(p.group);
+  if (gap === D.ZERO) return '';
+  const { cash, principal, interest } = p.group;
+  const link = (r: EntryRow) => `<a href="/new?edit=${r.id}">#${r.id}</a>`;
+  return note(
+    t('<b>這期房貸對不起來，差 {gap} {cur}</b>：轉帳 {cash} 繳了 {paid}，本金 {principal} 和利息 {interest} 合計 {legs}。改一列不會動到另外兩列，請照銀行帳單把該改的也更正。', {
+      gap: money(gap, 2),
+      cur: esc((db.prepare('SELECT currency AS c FROM accounts WHERE id = ?').get(cash!.to_account_id) as { c: string }).c),
+      cash: link(cash!),
+      principal: link(principal!),
+      interest: link(interest!),
+      paid: money(D.fromMinor(cash!.transfer_amount ?? 0), 2),
+      legs: money(D.fromMinor(-principal!.amount - interest!.amount), 2),
+    }),
+  );
+}
+
+/** A transfer with no received amount on record, which every balance reads as nothing received. */
+function unreceivedNote(db: DB, p: EditPolicy): string {
+  if (p.row.type !== 'transfer' || p.row.transfer_amount !== null) return '';
+  const to = db.prepare('SELECT name FROM accounts WHERE id = ?').get(p.row.to_account_id) as { name: string } | undefined;
+  return note(
+    t('<b>這筆轉帳沒有記錄轉入金額</b>，所以「{name}」的餘額沒有算進這筆錢。', { name: esc(to?.name ?? '') }) +
+      (p.allowed.has('transferAmount') ? t('要補上，請填「轉入金額」；留空就維持原樣。') : ''),
+  );
+}
+
+export function newEntryPage(db: DB, q: URLSearchParams, refused?: RefusedEntry, category?: { name: string; error: string }): string {
+  const typed = refused?.form;
+  const wantsEdit = typed ? isEdit(typed) : q.has('edit');
+  const policy = wantsEdit ? editPolicy(db, Number((typed ? typed.get('id') : q.get('edit')) || NaN)) : null;
+  if (wantsEdit && (!policy || policy.shape === 'template')) return nothingToEdit(db, !!policy, refused);
   const saved = q.get('saved');
-  const error = q.get('error');
-  const newCategory = q.get('cat');
-  const catError = q.get('catError');
+  // The entry an edit just saved.
+  const done = q.get('entry') ? editPolicy(db, Number(q.get('entry'))) : null;
+  const error = refused?.error ?? q.get('error');
+  const newCategory = (db.prepare('SELECT full_name AS n FROM categories WHERE id = ?').get(q.get('cat')) as { n: string } | undefined)?.n;
+  const catError = category?.error ?? q.get('catError');
   const hid = q.get('hid');
   const deleted = q.get('deleted');
   const shown = q.get('shown');
-  const editId = Number(q.get('edit') ?? 0);
-  const fromId = Number(q.get('from') ?? 0);
+  const editId = policy?.row.id ?? 0;
+  const fromId = editId ? 0 : Number(q.get('from') ?? 0);
   // Prefilled from a holding's 買入／賣出 button. The account is enough on its
   // own: the panel's own tradeSync() opens the trade box, picks the security
   // this account holds, and flips the income/expense radio to match.
@@ -2037,42 +2340,64 @@ export function newEntryPage(db: DB, q: URLSearchParams): string {
             }
           | undefined)
       : undefined;
-  // Any row can be edited now. An imported one is adopted on save, which is
-  // worth saying out loud before the user changes an amount.
+  // Any row can be edited, in the fields the rule allows (edit-policy.ts). An
+  // imported one is adopted on save, which is worth saying out loud before the
+  // user changes an amount.
   const editing = editId && src ? src : undefined;
   const adopting = !!editing && editing.origin !== 'app';
+  // Without a uid of its own the import will not know it again, and take no file (import-ledger.ts).
+  const nameless = adopting && !ownUid(policy!.row.uid);
   const v = editing ?? (fromId ? src : undefined);
-  const type = q.get('type') ?? v?.type ?? 'expense';
-  // The trade panel reads from the same source row the rest of the form does.
-  // Editing a trade: recover the funding leg so the select is not silently blank
-  // and a save does not drop a transfer the user never meant to remove.
-  const fundingDefault = v?.id
-    ? ((
-        db
-          .prepare(
-            `SELECT CASE WHEN x.account_id = ? THEN x.to_account_id ELSE x.account_id END AS aid
-               FROM transactions x
-              WHERE x.pair_id = (SELECT pair_id FROM transactions WHERE id = ?)
-                AND x.type = 'transfer' AND x.id != ?`,
-          )
-          .get(v.account_id, v.id, v.id) as { aid: number } | undefined
-      )?.aid ?? null)
-    : null;
-  const v0 = v as (typeof v & {
-    tradeType?: string | null;
-    security_id?: number | null;
-    quantity?: string | null;
-    price?: string | null;
-    commission?: string | null;
-  }) | undefined;
-  const amountVal = v ? D.format(D.fromMinor(Math.abs(v.amount)), 2).replace(/,/g, '') : q.get('amount') ?? '';
+  const locked = (f: EditField): string => (policy && !policy.allowed.has(f) ? ' disabled' : '');
+  // An example in a field that cannot be typed into would read as its value.
+  const example = (f: EditField, text: string): string => (locked(f) ? '' : text);
+  // The other side of the transfer paired with this trade: left blank, the
+  // select would say that no money moved. (A fund purchase posted from a bill is
+  // not paired: its cash came with the posting.)
+  const rule = policy ?? (v ? editPolicy(db, v.id) : null);
+  const leg = v && rule?.group.rows.find((r) => r.type === 'transfer' && r.pair_id !== null && r.id !== v.id && [r.account_id, r.to_account_id].includes(v.account_id));
+  const fundingDefault = leg ? (leg.account_id === v.account_id ? leg.to_account_id : leg.account_id) : null;
+  const plain = (minor: number) => D.format(D.fromMinor(Math.abs(minor)), 2).replace(/,/g, '');
+  const currencyOf = (id: number | null) => (db.prepare('SELECT currency AS c FROM accounts WHERE id = ?').get(id) as { c: string } | undefined)?.c;
   // Without this the field came up blank on every edit, and blank means "same
   // amount" -- so opening a 1,000 HKD -> 850 CNY transfer and pressing save,
   // changing nothing, rewrote it as 1,000 CNY and moved the balance by 150.
-  const transferVal =
-    v && v.transfer_amount !== null && v.transfer_amount !== v.amount
-      ? D.format(D.fromMinor(Math.abs(v.transfer_amount)), 2).replace(/,/g, '')
-      : '';
+  const arrived = v?.type === 'transfer' ? v.transfer_amount : null;
+  const twoAmounts = v && arrived !== null && (arrived !== v.amount || currencyOf(v.account_id) !== currencyOf(v.to_account_id));
+  // Of an entry with nothing on record there, blank says that and no more.
+  const unreceived = editing?.type === 'transfer' && arrived === null ? t('沒有記錄') : '';
+  // On a phone the browser scrolls to the field it puts the cursor in, past whatever is said above the form.
+  const cursor = error || adopting || policy?.why || policy?.estimate || unreceived ? '' : ' autofocus';
+  const figure = (x: string | null | undefined) => (x && x !== '0' ? x : '');
+  const payeeNamed = db.prepare('SELECT id FROM payees WHERE name = ?').get(q.get('payee')) as { id: number } | undefined;
+  // What each field holds before anything is typed.
+  const initial: Record<EditField, string> = {
+    type: q.get('type') ?? v?.type ?? 'expense',
+    date: editing ? editing.date : /^\d{4}-\d{2}-\d{2}$/.test(preDate) ? preDate : today,
+    amount: v ? plain(v.amount) : q.get('amount') ?? '',
+    accountId: String(v?.account_id ?? preAccount ?? ''),
+    toAccountId: String(v?.to_account_id ?? ''),
+    transferAmount: twoAmounts ? plain(arrived) : '',
+    // Several categories are listed above the form; one of them in this field would look like all of it.
+    categoryName: policy && policy.splits.length > 1 ? '' : v ? v.category ?? '' : q.get('category') ?? '',
+    payeeId: String((v ? v.payee_id : payeeNamed?.id) ?? ''),
+    // Without the words that mark an estimate: they are not the user's to edit, nor true of a copy.
+    comment: rule ? rule.memo : q.get('comment') ?? '',
+    tradeType: v?.tradeType ?? preTrade ?? '',
+    securityId: String(v?.security_id ?? ''),
+    quantity: figure(v?.quantity),
+    price: figure(v?.price),
+    commission: figure(v?.commission),
+    fundingAccountId: String(fundingDefault ?? ''),
+  };
+  const val = (f: EditField): string => typed?.get(f) ?? initial[f];
+  const picked = (f: EditField): number | null => Number(val(f)) || null;
+  const type = val('type');
+  /** What was typed as the category is none yet. */
+  const unknownCategory = !!typed && type !== 'transfer' && !locked('categoryName') && !!resolveCategory(db, val('categoryName')).error;
+  // Accounts the form already names stay in its lists, closed ones too: a list
+  // without the stored account would show another one in its place.
+  const keep = JSON.stringify([picked('accountId'), picked('toAccountId'), picked('fundingAccountId'), v?.account_id, v?.to_account_id, fundingDefault].filter(Boolean));
 
   const accounts = db
     .prepare(
@@ -2087,9 +2412,9 @@ export function newEntryPage(db: DB, q: URLSearchParams): string {
                   WHERE t.to_account_id = a.id AND t.bill_id IS NULL)) AS lastActivity
          FROM accounts a
          JOIN asset_classes ac ON ac.code = a.asset_class
-        WHERE a.is_closed = 0 ORDER BY ac.sort, lastActivity DESC, a.name`,
+        WHERE a.is_closed = 0 OR a.id IN (SELECT value FROM json_each(?)) ORDER BY ac.sort, lastActivity DESC, a.name`,
     )
-    .all() as Array<{
+    .all(keep) as Array<{
     id: number;
     name: string;
     currency: string;
@@ -2133,19 +2458,14 @@ export function newEntryPage(db: DB, q: URLSearchParams): string {
             WHERE a.asset_class IN (${TRADE_ACCOUNT_CLASSES.map((c) => `'${c}'`).join(', ')}) AND a.is_closed = 0`,
         )
         .all() as Array<{ id: number; minor: number; currency: string }>
-    ).map((r) => [r.id, { cash: D.format(D.fromMinor(r.minor), 2), currency: r.currency }]),
+    ).map((r) => {
+      // The cash a buy already recorded was paid from is there for that buy.
+      const paid = policy?.group.kind === 'single' && policy.trade?.type === 'buy' && policy.row.account_id === r.id ? -policy.row.amount : 0;
+      return [r.id, { cash: D.format(D.fromMinor(r.minor + paid), 2), currency: r.currency }];
+    }),
   );
 
-  const investAccounts = new Set(
-    (
-      db
-        .prepare(
-          `SELECT id FROM accounts
-            WHERE asset_class IN (${TRADE_ACCOUNT_CLASSES.map((c) => `'${c}'`).join(', ')}) AND is_closed = 0`,
-        )
-        .all() as Array<{ id: number }>
-    ).map((r) => r.id),
-  );
+  const investAccounts = new Set(accounts.filter((a) => isTradeAccount(a.assetClass)).map((a) => a.id));
   const securities = db
     .prepare('SELECT id, name, currency, COALESCE(quote_symbol, \'\') AS symbol FROM securities ORDER BY name')
     .all() as Array<{ id: number; name: string; currency: string; symbol: string }>;
@@ -2247,24 +2567,34 @@ export function newEntryPage(db: DB, q: URLSearchParams): string {
       : t('記在這裡的交易帶有 <span class="pill">本 app</span> 標記，重新從 AceMoney 匯入時不會被清掉')
   }</p>
 
-${saved ? note(`${t('已存檔。<a href="/new">再記一筆</a>')}${saved !== '0' ? ` · <a href="/account?id=${esc(saved)}">${t('看帳戶')}</a>` : ''}`) : ''}
+${
+    saved
+      ? note(
+          `${t('已存檔。<a href="/new">再記一筆</a>')}${saved !== '0' ? ` · <a href="/account?id=${esc(saved)}">${t('看帳戶')}</a>` : ''}` +
+            (done ? ` · <a href="/new?edit=${done.row.id}">${t('回到 #{id}', { id: done.row.id })}</a>` : ''),
+        ) + (done ? mortgageNote(db, done) : '') + (q.get('bought') ? priceNote(db, Number(q.get('bought'))) : '')
+      : ''
+  }
 ${
   fromId && v
     ? note(
         t('複製自 <b>{date}</b> 的紀錄', { date: esc(v.date) }) +
-          `${v.category ? t('（{what}）', { what: `${esc(v.category)}${v.comment ? ` · ${esc(v.comment)}` : ''}` }) : ''}${t('。')}` +
+          `${v.category ? t('（{what}）', { what: `${esc(v.category)}${rule?.memo ? ` · ${esc(rule.memo)}` : ''}` }) : ''}${t('。')}` +
           t('日期已改成今天，分類與帳戶保留，改金額和備註就可以存了。'),
       )
     : ''
 }
 ${
-  error
+  refused?.price
+    ? priceQuestion(
+        refused.price,
+        t('<b>還沒有存檔</b>：「{fund}」這筆買進的單價，和基金自己的報價差很多。', { fund: esc(refused.price.fund) }),
+        t('填錯了就在下面改好再存檔。數字沒有錯的話，按表單下面的<b>「單價沒有錯，照這樣存檔」</b>。'),
+      )
+    : error
     ? note(
         `<b>${t('沒有存檔')}</b>${t('：')}${esc(error)}` +
-          // The one error a user can actually fix on this page, so say how.
-          (categoryMissing(error)
-            ? `<div style="margin-top:6px">${t('要用新的分類，先到這一頁最下面的<b>「新增分類」</b>建好，再回來記帳。')}</div>`
-            : ''),
+          (unknownCategory ? `<div style="margin-top:6px">${t('要用這個新的分類，按表單下面的<b>「新增這個分類並存檔」</b>，其他填好的都會一起存。')}</div>` : ''),
       )
     : ''
 }
@@ -2276,84 +2606,136 @@ ${deleted ? note(t('<b>已刪除分類</b>：{name}', { name: esc(deleted) })) :
 ${
   adopting
     ? note(
-        `<div>${t('<b>這筆是從 AceMoney 匯入的。</b>存檔後它會變成由本 app 管理 —— 重新匯入不會把你的修改蓋回去，AceMoney 那邊的原始版本會被略過。')}</div>` +
+        `<div>${
+          nameless
+            ? t('<b>這筆是從 AceMoney 匯入的，沒有自己的識別碼（UID）。</b>在這裡改過之後，就看不出它是檔案裡的哪一筆，<b>這本帳從此不能再匯入 AceMoney 的檔案</b>。還要再匯入的話，請在 AceMoney 改好，再重新匯入。')
+            : t('<b>這筆是從 AceMoney 匯入的。</b>存檔後它會變成由本 app 管理 —— 重新匯入不會把你的修改蓋回去，AceMoney 那邊的原始版本會被略過。')
+        }</div>` +
           `<div>${t('改分類、備註、收付款人不影響對帳。<b>改金額、日期或帳戶會讓 <code>npm run verify</code> 出現不符</b> —— 那是正確的提醒：你的帳本從此和 AceMoney 的匯出檔不一樣了。')}</div>` +
-          `<div class="dim tiny">${t('匯入的列也可以刪除：刪除會記進 deleted_imports，重新匯入不會把它帶回來。')}</div>`,
+          `<div class="dim tiny">${
+            nameless ? t('要刪掉它也一樣：請在 AceMoney 刪，再重新匯入。不會再匯入的話，在這裡改過之後就可以刪。') : t('匯入的列也可以刪除：刪除會記進 deleted_imports，重新匯入不會把它帶回來。')
+          }</div>`,
+      )
+    : ''
+}
+${
+  refused?.stale
+    ? card(
+        t('帳本現在的內容'),
+        table(
+          [t('欄位'), t('帳本現在'), t('你填的')],
+          EDIT_FIELDS.filter((f) => typed!.has(f) && shownValue(db, f, val(f)) !== shownValue(db, f, initial[f])).map((f) => [
+            esc(fieldLabel(f)),
+            esc(shownValue(db, f, initial[f])),
+            esc(shownValue(db, f, val(f))),
+          ]),
+        ),
+      )
+    : ''
+}
+${policy ? mortgageNote(db, policy) + unreceivedNote(db, policy) : ''}
+${
+  policy?.estimate
+    ? note(t('<b>這一列的金額是程式推算的</b>：{estimate}。這句話不在下面的備註欄裡，改備註時會留著；照銀行帳單更正金額後才會拿掉。', { estimate: esc(policy.estimate) }))
+    : ''
+}
+${
+  policy?.why
+    ? note(
+        `<div>${esc(policy.why)}</div>` +
+          (policy.splits.length > 1 ? splitTable(db, policy) : '') +
+          (policy.group.rows.length > 1 ? groupTable(db, policy) : '') +
+          `<div class="dim tiny" style="margin-top:6px">${policy.row.from_bill !== null ? `<a href="/recurring">${t('週期收支')}</a> · ` : ''}<a href="/account?id=${policy.row.account_id}">${t('看帳戶')}</a></div>`,
       )
     : ''
 }
 
 <section class="card">
-<form method="post" action="/new" class="entry" id="ef"${jsMessages(NEW_ENTRY_JS, esc)}
+<form method="post" action="/new" class="entry" id="ef"${jsMessages(NEW_ENTRY_JS, esc)}${editing ? ' data-keep="edit"' : refused ? ' data-keep="retry"' : ''}${
+    // The trade as stored: while its figures stand, so does its amount.
+    policy?.trade
+      ? ` data-was="${esc(
+          JSON.stringify({
+            tradeType: policy.trade.type,
+            quantity: policy.trade.quantity ?? '',
+            price: policy.trade.price ?? '',
+            commission: policy.trade.commission ?? '',
+            amount: plain(policy.row.amount),
+            funded: policy.group.kind === 'funded',
+          }),
+        )}"`
+      : ''
+  }
   data-cur="${esc(JSON.stringify(Object.fromEntries(accounts.map((x) => [x.id, x.currency]))))}"
   data-invest="${esc(JSON.stringify([...investAccounts]))}"
   data-invcash="${esc(JSON.stringify(investCash))}"
   data-accsec="${esc(JSON.stringify(Object.fromEntries(accountSecurity)))}"
   data-kinds="${esc(JSON.stringify(TRADE_KINDS))}">
-  ${editing ? `<input type="hidden" name="id" value="${editing.id}">` : ''}
+  ${policy ? `<input type="hidden" name="id" value="${policy.row.id}"><input type="hidden" name="rev" value="${policy.rev}">` : ''}
+  ${refused?.price && unknownCategory ? `<input type="hidden" name="agreedCategory" value="${esc(val('categoryName'))}">` : ''}
   <div class="entry-types">
     ${['expense', 'income', 'transfer']
       .map(
         (kind) =>
-          `<label class="seg-btn"><input type="radio" name="type" value="${kind}"${kind === type ? ' checked' : ''}>` +
-          `<span>${kind === 'expense' ? t('支出') : kind === 'income' ? t('收入') : t('轉帳')}</span></label>`,
+          `<label class="seg-btn"><input type="radio" name="type" value="${kind}"${kind === type ? ' checked' : ''}${locked('type')}>` +
+          `<span>${typeLabel(kind)}</span></label>`,
       )
       .join('')}
   </div>
 
   <div class="entry-grid">
-    <label>${t('日期')}<input type="date" name="date" value="${esc(editing ? editing.date : /^\d{4}-\d{2}-\d{2}$/.test(preDate) ? preDate : today)}" required></label>
-    <label>${t('金額')}<input type="text" name="amount" inputmode="decimal" placeholder="0" value="${esc(amountVal)}" required autofocus></label>
-    <label>${tc('field', '帳戶')}<select name="accountId" id="acc" required><option value="">${t('請選擇')}</option>${accOptions(v?.account_id ?? preAccount)}</select></label>
-    <label class="only-transfer"${type === 'transfer' ? '' : ' data-static-omit'}>${t('轉入帳戶')}<select name="toAccountId"><option value="">${t('請選擇')}</option>${accOptions(v?.to_account_id)}</select></label>
+    <label>${t('日期')}<input type="date" name="date" value="${esc(val('date'))}" required${locked('date')}></label>
+    <label>${t('金額')}<input type="text" name="amount" inputmode="decimal" placeholder="${example('amount', '0')}" value="${esc(val('amount'))}" required${locked('amount') || cursor}></label>
+    <label>${tc('field', '帳戶')}<select name="accountId" id="acc" required${locked('accountId')}><option value="">${t('請選擇')}</option>${accOptions(picked('accountId'))}</select></label>
+    <label class="only-transfer"${type === 'transfer' ? '' : ' data-static-omit'}>${t('轉入帳戶')}<select name="toAccountId"${locked('toAccountId')}><option value="">${t('請選擇')}</option>${accOptions(picked('toAccountId'))}</select></label>
     <label class="only-transfer"${type === 'transfer' ? '' : ' data-static-omit'}>${t('轉入金額')}<span class="dim tiny" id="fx-hint" style="font-weight:400"></span>
-      <input type="text" name="transferAmount" id="tfamt" inputmode="decimal" placeholder="${t('留空 = 同金額')}"
-             value="${esc(transferVal)}"></label>
+      <input type="text" name="transferAmount" id="tfamt" inputmode="decimal" placeholder="${example('transferAmount', unreceived || t('留空 = 同金額'))}"${unreceived ? ` data-blank="${unreceived}"` : ''}
+             value="${esc(val('transferAmount'))}"${locked('transferAmount')}></label>
     <label class="not-transfer span2">${t('分類')}
       <input type="text" name="categoryName" list="cats" id="cat" autocomplete="off"
-             placeholder="${t('打幾個字就會篩選，例如「外出」')}" value="${esc(v ? v.category ?? '' : q.get('category') ?? '')}"></label>
-    <label class="not-transfer">${t('收付款人')}<select name="payeeId"><option value="">${t('（無）')}</option>
-      ${payees.map((p) => `<option value="${p.id}"${(v ? p.id === v.payee_id : p.name === q.get('payee')) ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
-    <label class="span2">${t('備註')}<input type="text" name="comment" placeholder="${t('選填')}" value="${esc(v ? v.comment ?? '' : q.get('comment') ?? '')}"></label>
+             placeholder="${policy && policy.splits.length > 1 ? tn('分在 {n} 個分類，列在上面', policy.splits.length) : example('categoryName', t('打幾個字就會篩選，例如「外出」'))}" value="${esc(val('categoryName'))}"${locked('categoryName')}></label>
+    <label${editing ? '' : ' class="not-transfer"'}>${t('收付款人')}<select name="payeeId"${locked('payeeId')}><option value="">${t('（無）')}</option>
+      ${payees.map((p) => `<option value="${p.id}"${p.id === picked('payeeId') ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+    <label class="span2">${t('備註')}<input type="text" name="comment" placeholder="${t('選填')}" value="${esc(val('comment'))}"${locked('comment')}></label>
   </div>
   <datalist id="cats">${cats.map((c) => `<option value="${esc(c.full_name)}"></option>`).join('')}</datalist>
 
-  <div id="tradebox" class="tradebox" hidden data-static-omit>
+  <div id="tradebox" class="tradebox"${val('tradeType') ? '' : ' hidden'} data-static-omit>
     <div class="tb-head">${t('投資交易明細')} <span class="dim tiny">${t('選到投資帳戶才會出現')}</span></div>
     <div class="entry-grid">
-      <label>${t('交易類型')}<select name="tradeType" id="tr-type">
+      <label>${t('交易類型')}<select name="tradeType" id="tr-type"${locked('tradeType')}>
         <option value="">${t('（不是投資交易）')}</option>
         ${Object.entries(TRADE_KINDS)
           .map(
             ([k, v]) =>
-              `<option value="${k}"${k === (v0?.tradeType ?? preTrade) ? ' selected' : ''}>${esc(t(v.label))}</option>`,
+              `<option value="${k}"${k === val('tradeType') ? ' selected' : ''}>${esc(t(v.label))}</option>`,
           )
           .join('')}
       </select></label>
-      <label class="span2">${t('標的')}<span class="dim tiny" style="font-weight:400"> · ${t('沒有你要的？<a href="/security/new">新增投資標的</a>')}</span><select name="securityId" id="tr-sec">
+      <label class="span2">${t('標的')}${locked('securityId') ? '' : `<span class="dim tiny" style="font-weight:400"> · ${t('沒有你要的？<a href="/security/new">新增投資標的</a>')}</span>`}<select name="securityId" id="tr-sec"${locked('securityId')}>
         <option value="">${t('請選擇')}</option>
         ${securities
           .map(
             (x) =>
-              `<option value="${x.id}"${x.id === v0?.security_id ? ' selected' : ''}>` +
+              `<option value="${x.id}"${x.id === picked('securityId') ? ' selected' : ''}>` +
               `${esc(x.name)}${x.symbol ? t('（{what}）', { what: esc(x.symbol) }) : ''} · ${esc(x.currency)}</option>`,
           )
           .join('')}
       </select></label>
-      <label>${t('股數')}<input type="text" name="quantity" id="tr-qty" inputmode="decimal" placeholder="1000"
-        value="${esc(v0?.quantity && v0.quantity !== '0' ? v0.quantity : '')}"></label>
-      <label>${t('單價')}<input type="text" name="price" id="tr-price" inputmode="decimal" placeholder="100"
-        value="${esc(v0?.price && v0.price !== '0' ? v0.price : '')}"></label>
-      <label>${t('手續費')}<input type="text" name="commission" id="tr-fee" inputmode="decimal" placeholder="0"
-        value="${esc(v0?.commission && v0.commission !== '0' ? v0.commission : '')}"></label>
+      <label>${t('股數')}<input type="text" name="quantity" id="tr-qty" inputmode="decimal" placeholder="${example('quantity', '1000')}"
+        value="${esc(val('quantity'))}"${locked('quantity')}></label>
+      <label>${t('單價')}<input type="text" name="price" id="tr-price" inputmode="decimal" placeholder="${example('price', '100')}"
+        value="${esc(val('price'))}"${locked('price')}></label>
+      <label>${t('手續費')}<input type="text" name="commission" id="tr-fee" inputmode="decimal" placeholder="${example('commission', '0')}"
+        value="${esc(val('commission'))}"${locked('commission')}></label>
       <label class="span2" id="tr-fundwrap">${t('資金來源／入帳帳戶')}
-        <select name="fundingAccountId" id="tr-fund">
+        <select name="fundingAccountId" id="tr-fund"${locked('fundingAccountId')}>
           <option value="">${t('不撥款：用帳戶內現有現金（週期過帳已撥入，或我自己另外記）')}</option>
           ${accounts
-            .filter((a) => a.assetClass === 'cash')
+            .filter((a) => a.assetClass === 'cash' || a.id === picked('fundingAccountId') || a.id === fundingDefault)
             .map(
               (a) =>
-                `<option value="${a.id}"${a.id === fundingDefault ? ' selected' : ''}>${t('{name}（{cur}）', { name: esc(a.name), cur: esc(a.currency) })}</option>`,
+                `<option value="${a.id}"${a.id === picked('fundingAccountId') ? ' selected' : ''}>${t('{name}（{cur}）', { name: esc(a.name), cur: esc(a.currency) })}</option>`,
             )
             .join('')}
         </select></label>
@@ -2363,7 +2745,7 @@ ${
   </div>
 
   ${
-    quick.length
+    quick.length && !locked('categoryName')
       ? `<div class="quick" data-static-omit><span class="dim tiny">${t('常用')}</span>
          ${quick.map((c) => `<button type="button" class="chip" data-cat="${esc(c.name)}">${esc(c.name)}</button>`).join('')}</div>`
       : ''
@@ -2371,13 +2753,20 @@ ${
 
   <div style="margin-top:16px;display:flex;gap:10px;align-items:center" data-static-omit>
     <button type="submit" class="primary">${editing ? t('儲存修改') : t('儲存')}</button>
-    ${editing ? `<a href="/new"><button type="button">${t('取消')}</button></a>` : `<button type="reset">${t('清除')}</button>`}
+    ${unknownCategory && !refused?.price ? `<button type="submit" name="newCategory" value="1">${t('新增這個分類並存檔')}</button>` : ''}
+    ${
+      // After the ordinary button: Enter in a field presses the first one, and must not confirm a price.
+      refused?.price ? `<button type="submit" name="priceSeen" value="${refused.price.key}">${t('單價沒有錯，照這樣存檔')}</button>` : ''
+    }
+    ${editing || refused ? `<a href="/new"><button type="button">${editing ? t('取消') : t('清除')}</button></a>` : `<button type="reset">${t('清除')}</button>`}
     <span class="dim tiny">${t('按 Enter 直接存檔')}</span>
   </div>
 </form>
 </section>
 
-${fromId || editId ? '' : `<div data-static-omit>${templatePanel(repeatTemplates(db, { limit: 12 }), t('依過去兩年的重複次數排序'))}</div>`}
+${policy ? undoCard(db, policy) : ''}
+
+${fromId || editId || refused ? '' : `<div data-static-omit>${templatePanel(repeatTemplates(db, { limit: 12 }), t('依過去兩年的重複次數排序'))}</div>`}
 
 ${
   recent.length
@@ -2394,8 +2783,7 @@ ${
             `<span class="${signClass(D.fromMinor(r.amount))}">${money(D.fromMinor(r.amount), 2)} ${esc(r.currency)}</span>`,
             `<a href="/new?edit=${r.id}" class="rowact">${rowIcon('edit')}</a>
              <a href="/new?from=${r.id}" class="rowact">${rowIcon('copy')}</a>
-             <form method="post" action="/delete" style="display:inline" data-confirm="${esc(t('確定刪除？'))}">
-               <input type="hidden" name="id" value="${r.id}"><button type="submit" class="rowact">${rowIcon('delete')}</button></form>`,
+             ${deleteForm(db, r)}`,
           ]),
           ['', '', '', '', '', 'r', ''],
         ),
@@ -2404,6 +2792,8 @@ ${
 }
 
 ${(() => {
+  // Its forms leave this page, and with it whatever was typed above.
+  if (editing || refused) return '';
   const usage = categoryUsage(db);
   const leaves = usage.filter((c) => !c.isParent);
   const hidden = leaves.filter((c) => c.hidden);
@@ -2428,7 +2818,7 @@ ${(() => {
        <div class="entry-grid">
          <label>${t('新增分類')}
            <input type="text" name="fullName" placeholder="${t('例如 休閒:電影')}" required
-                  value="${esc((error && missingCategoryName(error)) ?? '')}">
+                  value="${esc(category?.name ?? '')}">
          </label>
          <label>&nbsp;<button type="submit" class="primary">${t('新增')}</button></label>
        </div>

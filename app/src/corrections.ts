@@ -30,6 +30,7 @@
  */
 import { attributedRows } from './attribution.js';
 import type { DB } from './db.js';
+import { ownUid } from './recurring.js';
 import { postingCategory, unmappedMessage } from './roles.js';
 
 /**
@@ -78,9 +79,11 @@ export function applyCorrections(db: DB): CorrectionResult {
     'INSERT INTO transaction_splits (transaction_id, category_id, amount, comment) VALUES (?, ?, ?, NULL)',
   );
   // Adopted, so the next import leaves it alone -- same mechanism as any other
-  // edit made in the app.
-  const adopt = db.prepare("UPDATE transactions SET origin = 'app', adopted = 1 WHERE id = ?");
-  const amountOf = db.prepare('SELECT amount FROM transactions WHERE id = ?');
+  // edit made in the app. One that was recorded here is not the import's to begin with.
+  // One without a uid of its own stays the file's: an import would not know it again,
+  // and take no file. It is written anew each time, and comes here again right after.
+  const adopt = db.prepare("UPDATE transactions SET origin = 'app', adopted = 1 WHERE id = ? AND origin <> 'app'");
+  const rowOf = db.prepare('SELECT amount, uid FROM transactions WHERE id = ?');
 
   const targets = new Map<number, number>();
   for (const r of attributedRows(db)) targets.set(r.transactionId, cat.id);
@@ -96,9 +99,9 @@ export function applyCorrections(db: DB): CorrectionResult {
         unchanged++;
         continue;
       }
-      const amt = amountOf.get(txId) as { amount: number };
-      insert.run(txId, categoryId, amt.amount);
-      adopt.run(txId);
+      const row = rowOf.get(txId) as { amount: number; uid: string | null };
+      insert.run(txId, categoryId, row.amount);
+      if (ownUid(row.uid)) adopt.run(txId);
       categorised++;
     }
   })();

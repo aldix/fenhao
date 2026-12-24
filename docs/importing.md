@@ -24,7 +24,29 @@ cd app && npm run setup                    # seed + price history + quotes + ver
 ```
 
 You can keep using AceMoney for a while and re-import: transactions you edited or deleted in
-Fenhao stay the way you left them. Format notes: [docs/acemoney-format.md](acemoney-format.md).
+Fenhao stay the way you left them, and so do recurring schedules you edited, posted, skipped or
+deleted there. It does not matter that the numbers in an export move with every entry that is added
+or deleted in AceMoney. An import that fails changes nothing. Some files are refused, and the message
+says which entry it is about:
+
+- There is no telling which one it is. What you edited, posted or deleted in Fenhao is found in the
+  file by AceMoney's identifier (UID). It may have none, or share it with another entry. After you
+  changed one without a UID, that ledger takes no AceMoney file any more. The page says so before you
+  save; while you still import, correct or delete such an entry in AceMoney and import again.
+- Nothing says which of two trades came first. A sale takes its units out at the average cost of what
+  was bought before it, so the order of an investment's trades on one day matters. It is the order
+  they have in AceMoney. The file does not say when AceMoney has a new trade on a day on which Fenhao
+  has one that you edited, and that one is on another day in AceMoney, or was deleted there. If it is on
+  another day, move it in AceMoney too and export again, or delete it in Fenhao. If it was deleted in
+  AceMoney, delete it in Fenhao as well, and enter it in AceMoney again if it is still wanted.
+- There is no number for a new trade. Within a day trades go by their numbers, and one that you edited
+  in Fenhao keeps its own, so there may be none left where the new one belongs. In Fenhao, delete the
+  trades that come after it on that day, enter them again in the same order, and import once more.
+- The file is too large. Entries recorded in Fenhao are numbered from 1,000,000 and schedules made
+  there from 900,000. A file whose own numbers reach the first, which takes a million entries, is
+  refused, and so is one with a schedule numbered 900,000 or more that has no UID.
+
+Format notes: [docs/acemoney-format.md](acemoney-format.md).
 
 **SinoPac Securities trade reports.** Upload the daily trade-confirmation PDF on the 匯入
 (Import) page, or drop it into `$LEDGER_HOME/export/`. An upload is read first and saved there

@@ -173,6 +173,9 @@ export interface PriceRow {
   note: string | null;
 }
 
+/** Where a price came from: the feed's name, or what was noted with one entered by hand. */
+export const priceSource = (r: Pick<PriceRow, 'source' | 'note'>): string => (r.source === 'user' ? (r.note ?? t('手動')) : r.source);
+
 /** Every stored price of a security, newest first (feed prices too, so a mark can be read against them). */
 export function priceRows(db: DB, securityId: number, limit = 400): PriceRow[] {
   return db

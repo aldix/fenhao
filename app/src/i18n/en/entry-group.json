@@ -1,0 +1,15 @@
+{
+  "扣款 #{id}": "debit #{id}",
+  "轉帳 #{id}": "transfer #{id}",
+  "買進 #{id}": "purchase #{id}",
+  "本金 #{id}": "principal #{id}",
+  "利息 #{id}": "interest #{id}",
+  "其他 #{id}": "other #{id}",
+  "這次過帳的列對不起來，所以一列都沒有刪，排程也沒有動。": "The rows of this posting do not add up to a whole one, so none was deleted and the schedule did not move.",
+  "這次過帳的列還連著別的紀錄，分不出哪些該一起刪：{found}。": " Its rows are also linked to other entries, and which belong together cannot be told: {found}.",
+  "房貸過帳要有轉帳、本金、利息各一列，這次找到的是：{found}。": " A mortgage posting has one transfer, one principal and one interest row; found here: {found}.",
+  "定期定額過帳要有扣款、買進各一列，這次找到的是：{found}。": " A monthly investment has one debit and one purchase; found here: {found}.",
+  "同一天有好幾列，分不出是一次過帳還是好幾次：{found}。": " There are several rows on that day, and whether they are one posting or more cannot be told: {found}.",
+  "同一天貸款帳戶上還有沒連在一起的{rows}，程式不會猜是不是這一期的；那些可以各自修改或刪除。": " On the same day the loan account also has {rows}, not linked to it. Whether they belong to this payment is not guessed; each can be edited or deleted on its own.",
+  "這次付款如果要沖銷，請另外記一筆相反的紀錄；只是金額不對，請另外記一筆差額。": " To reverse the payment, record the opposite entry; if only an amount is wrong, record the difference."
+}

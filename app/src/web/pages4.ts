@@ -26,7 +26,9 @@ import {
   BUCKET_LABEL,
   FREQUENCIES,
   type Bill,
+  billRev,
   companionLegs,
+  countPosts,
   DUE_LOOKAHEAD_DAYS,
   duePosts,
   recentPosts,
@@ -36,9 +38,14 @@ import {
   freqLabel,
   isFinished,
   listBills,
+  namelessBills,
   occurrences,
+  plannedFigures,
   summarise,
+  undonePeriods,
 } from '../recurring.js';
+import { isTradeAccount } from '../entry.js';
+import type { FundPrice } from '../fund-price.js';
 import {
   categoryLabel, distributionHolding, distributionTop, PRESETS, actualCashflow, buildReport, investmentResult, type Group } from '../report.js';
 import { bars, compact, donut, esc, legend } from './charts.js';
@@ -46,6 +53,8 @@ import { N_, jsMessages, listSep, t, tc, tn } from '../i18n/index.js';
 
 const num = (d: D.Dec) => Number(D.toString(d, 4));
 import { accountLink, card, clip, note, rowIcon, signClass } from './layout.js';
+import { scheduleShort, undoWords } from './delete-button.js';
+import { priceNote, priceQuestion } from './fund-price-note.js';
 
 const money = (d: D.Dec, dp = 0): string => D.format(d, dp);
 
@@ -74,14 +83,96 @@ function table(
 
 const ORDER: Array<Bill['bucket']> = ['income', 'spending', 'debt', 'saving', 'other'];
 
-export function recurringPage(db: DB, q: URLSearchParams): string {
+/** What a form about one payment of a schedule carries along: which one, and the schedule as this page shows it. */
+const seen = (db: DB, b: Bill, period: string): string =>
+  `<input type="hidden" name="id" value="${b.id}">` +
+  `<input type="hidden" name="period" value="${esc(period)}">` +
+  `<input type="hidden" name="rev" value="${billRev(db, b.id)}">`;
+
+/** What a payment is for, and the rows that are written with it. */
+function postedItem(db: DB, b: Bill, period: string): string {
+  const { sent, arrives } = plannedFigures(b);
+  const legs = sent === null || arrives === null ? [] : (companionLegs(db, b, period, arrives ?? sent)?.legs ?? []);
+  return (
+    esc(b.target) +
+    (b.comment ? `<br><span class="dim tiny">${clip(b.comment, 24)}</span>` : '') +
+    (legs.length
+      ? `<br><span class="dim tiny">${t('一併寫入 {legs}（推算）', { legs: legs.map((l) => `${esc(l.category)} ${money(-l.amount, 0)}`).join(listSep()) })}</span>`
+      : '')
+  );
+}
+
+/**
+ * A posting that was not written and comes back with what was typed. `price`:
+ * its fund buy is far from the fund's quote and is asked about first. Without
+ * it, `error` says why the buy cannot be recorded like this.
+ */
+export interface AskedPosting {
+  form: URLSearchParams;
+  price?: FundPrice;
+  error?: string;
+}
+
+/** The form that posts one payment. `replaces`: the undone posting it stands in for. `asked`: it comes back with what was typed. */
+function postForm(db: DB, b: Bill, period: string, replaces?: number, asked?: AskedPosting): string {
+  const { sent, arrives } = plannedFigures(b);
+  const typed = (name: string) => asked?.form.get(name) ?? '';
+  // Empty and required, not a pre-filled 0: pressing 過帳 on a placeholder zero
+  // would write an empty row and still advance next_date, so the month's
+  // reminder would vanish with nothing recorded. Nor a figure of another
+  // currency. postBill refuses both -- this just stops the click.
+  const amount = (name: string, planned: D.Dec | null, blank: string, title: string) => {
+    const value = typed(name) || (planned === null ? '' : D.format(planned, 2).replace(/,/g, '').replace(/\.00$/, ''));
+    return `<input type="text" name="${name}" inputmode="decimal"${value ? ` value="${esc(value)}"` : ''}${planned === null ? ` placeholder="${esc(blank)}" required` : ''} size="9" title="${esc(title)}">`;
+  };
+  const figure = (name: string, label: string, size: number) => {
+    const input = `<input type="text" name="${name}" inputmode="decimal"${typed(name) ? ` value="${esc(typed(name))}"` : ''} placeholder="${esc(label)}" title="${esc(label)}" size="${size}">`;
+    // A field that is filled in hides its placeholder, and which of them is the price is what is asked.
+    return asked ? `<label class="dim tiny">${esc(label)} ${input}</label>` : input;
+  };
+  const buys = b.type === 'transfer' && isTradeAccount(b.toAssetClass);
+  return (
+    `<form method="post" action="/recurring/post" class="postform${buys ? ' buys' : ''}" data-static-omit>
+       ${seen(db, b, period)}${replaces ? `<input type="hidden" name="replaces" value="${replaces}">` : ''}
+       <input type="date" name="date" value="${esc(typed('date') || period)}" title="${esc(t('實際付款日'))}">
+       ${
+         b.foreign
+           ? amount('amount', sent, t('{cur} 金額', { cur: b.accountCurrency }), t('這筆以 {a} 計價，填入實際從帳戶扣的 {b} 金額', { a: b.currency, b: b.accountCurrency }))
+           : amount('amount', sent, t('金額'), sent === null ? t('這筆排程沒有預設金額，填入這次實際金額') : t('銀行實際扣款'))
+       }` +
+    // Two figures side by side: which one arrives, and in what, is not to be guessed.
+    (arrives === undefined
+      ? ''
+      : `<span class="dim tiny">→</span>${amount('transferAmount', arrives, t('轉入金額'), t('實際轉入「{name}」的 {cur} 金額', { name: b.toAccount ?? '', cur: b.toCurrency ?? '' }))}<span class="dim tiny">${esc(b.toCurrency ?? '')}</span>`) +
+    // A 定期定額 needs three more numbers, because the bill knows what left the
+    // bank and not what it bought. Supplying them makes the post write both legs
+    // -- the debit and the purchase -- which is the step that used to be done by
+    // hand in the entry form and got the bank debited twice. Leaving them blank
+    // posts the debit alone; some of them is refused.
+    (buys
+      ? `<span class="dim tiny line">${t('買進（填了才會一併寫入，留空只記扣款）')}</span>` +
+        figure('quantity', t('股數'), 7) +
+        figure('price', t('單價'), 7) +
+        figure('commission', t('手續費'), 6)
+      : '') +
+    `<button type="submit" class="primary">${replaces ? t('補過帳') : t('過帳')}</button>${
+      // Second: Enter in a field presses the first button, and must not confirm a price.
+      asked?.price ? `<button type="submit" name="priceSeen" value="${asked.price.key}">${t('單價沒有錯，照這樣過帳')}</button>` : ''
+    }
+     </form>`
+  );
+}
+
+export function recurringPage(db: DB, q: URLSearchParams, asked?: AskedPosting): string {
   const BASE = baseCurrency(db);
   const bills = listBills(db);
+  const nameless = namelessBills(db);
   const fx = fxTable(db);
   const s = summarise(bills, fx);
   const today = new Date().toISOString().slice(0, 10);
   const saved = q.get('saved');
   const error = q.get('error');
+  const kept = q.get('kept');
 
   // Letters, not just an equation of five long numbers. Written out in full the
   // formula is unreadable at a glance; A − B − C − D = E is checkable, and each
@@ -186,11 +277,31 @@ export function recurringPage(db: DB, q: URLSearchParams): string {
 <p class="sub">${t('薪水、房貸、保費、跟會、定期定額 — 每個月不用動手就會發生的錢。')}
 ${t('共 {n} 筆，其中 {app} 筆在這裡建立。', { n: bills.length, app: bills.filter((b) => b.origin === 'app').length })}</p>
 
-${saved ? note(t('已存檔。')) : ''}
+${saved ? note(t('已存檔。')) + (q.get('bought') ? priceNote(db, Number(q.get('bought'))) : '') : ''}
+${error ? note(t('<b>沒有存檔</b>：{error}', { error: esc(error) })) : ''}
+${kept ? note(t('<b>沒有刪除</b>：{error}', { error: esc(kept) })) : ''}
+${(() => {
+  const names = bills.filter((b) => nameless.has(b.id)).map((b) => esc(b.comment || b.target));
+  return names.length ? note(t('<b>從 AceMoney 匯入、沒有自己的識別碼（UID）的排程</b>：{list}。在這裡過帳、跳過、修改或刪掉其中一個之後，就看不出它是檔案裡的哪一個，<b>這本帳從此不能再匯入 AceMoney 的檔案</b>。', { list: names.join(listSep()) })) : '';
+})()}
+${(() => {
+  const bill = asked && bills.find((b) => b.id === Number(asked.form.get('id')));
+  if (!asked || !bill) return '';
+  const period = asked.form.get('period') ?? bill.nextDate;
+  const which = { period: esc(period), item: esc(bill.comment ?? bill.target) };
+  return card(
+    t('還沒有過帳'),
+    (asked.price
+      ? priceQuestion(
+          asked.price,
+          t('<b>{period} {item}</b>：「{fund}」這筆買進的單價，和基金自己的報價差很多。', { ...which, fund: esc(asked.price.fund) }),
+          t('填錯了就改好再過帳。數字沒有錯的話，按<b>「單價沒有錯，照這樣過帳」</b>。'),
+        )
+      : note(t('<b>{period} {item}</b>：{error}', { ...which, error: esc(asked.error ?? '') }))) + postForm(db, bill, period, Number(asked.form.get('replaces')) || undefined, asked),
+  );
+})()}
 ${(() => {
   const due = duePosts(db, { lookaheadDays: DUE_LOOKAHEAD_DAYS });
-  /** Same set companionLegs treats as "this transfer is funding a purchase". */
-  const INVEST_POST_CLASSES = new Set(['equity', 'fund', 'bond', 'structured']);
   if (!due.length) return '';
   // A bill in a currency with no rate is left out and counted, not added as 0.
   const noRate = new Set<string>();
@@ -219,25 +330,14 @@ ${(() => {
         const mag = d.bill.amount < 0n ? -d.bill.amount : d.bill.amount;
         return [
           // An overdue bill and one three days out are not the same news.
-          `<b>${esc(d.date)}</b>` +
+          `<b class="nb">${esc(d.date)}</b>` +
             (d.days > 0
               ? `<br><span class="dim tiny">${tn('還有 {n} 天', d.days)}</span>`
               : d.days === 0
                 ? `<br><span class="tiny warnish">${t('就是今天')}</span>`
                 : `<br><span class="neg tiny">${tn('已過期 {n} 天', -d.days)}</span>`) +
             (d.periodsDue > 1 ? `<br><span class="neg tiny">${tn('已累積 {n} 期未過', d.periodsDue)}</span>` : ''),
-          (() => {
-            const legs = companionLegs(db, d.bill, d.date, mag)?.legs ?? [];
-            return (
-              esc(d.bill.target) +
-              (d.bill.comment ? `<br><span class="dim tiny">${clip(d.bill.comment, 24)}</span>` : '') +
-              (legs.length
-                ? `<br><span class="dim tiny">${t('一併寫入 {legs}（推算）', { legs: legs
-                    .map((l) => `${esc(l.category)} ${money(-l.amount, 0)}`)
-                    .join(listSep()) })}</span>`
-                : '')
-            );
-          })(),
+          postedItem(db, d.bill, d.date),
           accountLink(d.bill.accountId, d.bill.account),
           mag === D.ZERO
             ? `<span class="dim">${t('待填')}</span>`
@@ -254,49 +354,7 @@ ${(() => {
                 : '') +
               `<br>${t('可能已手動記過')}</span>`
             : '',
-          (() => {
-            // A 定期定額 needs three more numbers, because the bill knows what
-            // left the bank and not what it bought. Supplying them makes the post
-            // write both legs -- the debit and the purchase -- which is the step
-            // that used to be done by hand in the entry form and got the bank
-            // debited twice. Leaving them blank posts the debit alone, exactly as
-            // before, so nothing else on this page changes behaviour.
-            const investDest =
-              d.bill.type === 'transfer' &&
-              d.bill.toAccountId &&
-              INVEST_POST_CLASSES.has(
-                (
-                  db.prepare('SELECT asset_class AS c FROM accounts WHERE id = ?').get(d.bill.toAccountId) as {
-                    c: string | null;
-                  }
-                ).c ?? '',
-              );
-            return (
-              `<form method="post" action="/recurring/post" class="postform" data-static-omit>
-             <input type="hidden" name="id" value="${d.bill.id}">
-             <input type="date" name="date" value="${esc(d.date)}">
-             ${
-               // Empty and required, not a pre-filled 0: pressing 過帳 on a
-               // placeholder zero would write an empty row and still advance
-               // next_date, so the month's reminder would vanish with nothing
-               // recorded. postBill refuses it too -- this just stops the click.
-               mag === D.ZERO
-                 ? `<input type="text" name="amount" inputmode="decimal" placeholder="${esc(t('金額'))}" size="9" required
-                      title="${esc(t('這筆排程沒有預設金額，填入這次實際金額'))}">`
-                 : `<input type="text" name="amount" inputmode="decimal" value="${esc(
-                     D.format(mag, 2).replace(/,/g, '').replace(/\.00$/, ''),
-                   )}" size="9" title="${esc(t('銀行實際扣款'))}">`
-             }` +
-              (investDest
-                ? `<br><span class="dim tiny">${t('買進（填了才會一併寫入，留空只記扣款）')}</span><br>` +
-                  `<input type="text" name="quantity" inputmode="decimal" placeholder="${esc(t('股數'))}" size="7">` +
-                  `<input type="text" name="price" inputmode="decimal" placeholder="${esc(t('單價'))}" size="7">` +
-                  `<input type="text" name="commission" inputmode="decimal" placeholder="${esc(t('手續費'))}" size="6">`
-                : '') +
-              `<button type="submit" class="primary">${t('過帳')}</button>
-           </form>`
-            );
-          })(),
+          postForm(db, d.bill, d.date),
           // 過帳 is not the only answer to "this is due". A month it genuinely
           // did not happen has no honest entry to write, and a schedule that is
           // over should stop appearing -- neither was reachable from here.
@@ -305,7 +363,7 @@ ${(() => {
             return (
               `<form method="post" action="/recurring/skip" style="display:inline"
                      data-confirm="${esc(t('跳過 {date} 這一期？不寫進帳本，下次到期日推到 {next}。', { date: d.date, next: skipTo }))}">
-                 <input type="hidden" name="id" value="${d.bill.id}">
+                 ${seen(db, d.bill, d.date)}
                  <button type="submit" class="rowact" title="${esc(t('跳過這一期，不記帳'))}">${rowIcon('skip')}</button></form>` +
               `<form method="post" action="/recurring/delete" style="display:inline"
                      data-confirm="${esc(t('刪掉整張排程「{name}」？以後每個月都不會再出現。', { name: (d.bill.comment || d.bill.target).slice(0, 30) }))}">
@@ -346,48 +404,70 @@ ${(() => {
   // A window, said out loud. Without the total it reads as "these are all the
   // postings", and an older one he wanted to undo would look like it was never
   // written.
-  const allPosts = (db.prepare(
-    'SELECT COUNT(*) AS n FROM (SELECT 1 FROM transactions WHERE from_bill IS NOT NULL GROUP BY from_bill, date)',
-  ).get() as { n: number }).n;
+  const allPosts = countPosts(db);
   return card(
     t('最近過帳'),
     table(
       [t('日期'), t('項目'), tc('field', '帳戶'), t('金額'), '', ''],
       posts.map((p) => [
-        `<b>${esc(p.date)}</b>`,
+        `<b class="nb">${esc(p.date)}</b>` + (p.period && p.period !== p.date ? `<br><span class="dim tiny">${t('{period} 那一期', { period: esc(p.period) })}</span>` : ''),
         clip(p.label, 28) +
           // Three rows, one button: unpostBill deletes the whole posting, and
           // saying so beforehand is the difference between undo and surprise.
-          (p.legs > 1 ? `<br><span class="dim tiny">${tn('這次過帳寫了 {n} 筆', p.legs)}<span data-static-omit>${t('，會一起刪')}</span></span>` : ''),
+          (p.rows.length > 1 && !p.problem ? `<br><span class="dim tiny">${tn('這次過帳寫了 {n} 筆', p.rows.length)}<span data-static-omit>${t('，會一起刪')}</span></span>` : ''),
         accountLink(p.accountId, p.account),
         `${money(p.amount < 0n ? -p.amount : p.amount, 0)} <span class="dim tiny">${esc(p.currency)}</span>`,
-        p.billDeleted
-          ? `<span class="dim tiny" data-static-omit>${t('排程已刪除<br>刪掉這次過帳不會讓它回來')}</span>`
-          : p.movesSchedule
-            ? `<span class="dim tiny" data-static-omit>${t('刪掉後排程退回這天')}</span>`
-            : `<span class="dim tiny" data-static-omit>${t('後面還有更新的過帳<br>排程日期不會動')}</span>`,
-        `<form method="post" action="/recurring/unpost" style="display:inline"
-               data-confirm="${esc(t('刪掉 {date} 這次過帳？', { date: p.date }) + (
-                 p.legs > 1 ? tn('會一併刪掉 {n} 筆。', p.legs) : ''
-               ) + (p.movesSchedule ? t('排程的下次日期會退回這天。') : '')
-                 + (p.billDeleted ? t('這個排程已刪除，不會因此回來。') : ''))}">
+        `<span class="dim tiny" data-static-omit>${
+          p.problem
+            ? `${t('這次過帳的列對不起來，不能整組刪掉')}<br>${p.rows.map((id) => `<a href="/new?edit=${id}">#${id}</a>`).join(listSep())}`
+            : esc(scheduleShort(p))
+        }</span>`,
+        p.problem
+          ? ''
+          : p.entriesOnly
+            ? `<a href="/new?edit=${p.id}#undo" class="rowact" title="${esc(scheduleShort(p))}" data-static-omit>${rowIcon('delete')}</a>`
+            : `<form method="post" action="/recurring/unpost" style="display:inline"
+               data-confirm="${esc(t('刪掉 {date} 這次過帳？', { date: p.date }) + undoWords(p))}">
            <input type="hidden" name="id" value="${p.id}">
+           <input type="hidden" name="key" value="${p.key}">
            <button type="submit" class="rowact">${rowIcon('delete')}</button></form>`,
       ]),
       ['', '', '', 'r', '', ''],
     ) +
       `<div data-static-omit>${note(
         t('<div>刪掉的是<b>整次過帳</b>，不是一筆列 —— 房貸一次寫三筆（轉帳＋本金＋利息）、定期定額寫兩筆（扣款＋買進），只刪其中一筆會讓剩下的懸在那裡。</div>') +
-          t('<div class="dim tiny">刪掉之後，只有當它是該排程最新的一次過帳時，下次到期日才會退回那一天 —— 否則已經過帳的月份會再次變成「該過帳」，一按就重複寫一遍。</div>'),
+          t('<div class="dim tiny">排程只有在這是它最新的一次過帳、而且之後沒有跳過或改過時，才會退回過帳前的日期和剩餘期數。刪的是更早的一期時排程不動，那一期會列在「可以補過帳的期數」。</div>'),
       )}</div>`,
     allPosts > posts.length ? t('這裡列最近 {shown} 次，總共過帳過 {all} 次', { shown: posts.length, all: allPosts }) : undefined,
     'posted',
     undefined,
-    allPosts > posts.length ? t('過錯了可以刪掉，排程會跟著回復 —— ') : t('過錯了可以刪掉，排程會跟著回復'),
+    allPosts > posts.length ? t('過錯了可以刪掉，每一筆都寫明排程會怎樣 —— ') : t('過錯了可以刪掉，每一筆都寫明排程會怎樣'),
   );
 })()}
+${(() => {
+  const SHOWN = 24;
+  const undone = undonePeriods(db);
+  if (!undone.length) return '';
+  return `<div data-static-omit>${card(
+    t('可以補過帳的期數'),
+    table(
+      [tc('bill', '到期日'), t('項目'), tc('field', '帳戶'), ''],
+      undone.slice(0, SHOWN).map((u) => [
+        `<b class="nb">${esc(u.period)}</b>`,
+        postedItem(db, u.bill, u.period),
+        accountLink(u.bill.accountId, u.bill.account),
+        postForm(db, u.bill, u.period, u.id),
+      ]),
+    ) +
+      note(
+        `<div>${t('這些期過帳後又刪掉了，而排程已經走到更後面。補過帳<b>不會多用一期</b>，也不會動到排程的下次日期。')}</div>` +
+          `<div class="dim tiny">${t('不需要補的可以不理它，不影響任何數字。跳過的期數不會列在這裡。')}</div>`,
+      ),
+    undone.length > SHOWN ? t('這裡列最近 {shown} 期，總共 {all} 期', { shown: SHOWN, all: undone.length }) : undefined,
+    'undone',
+  )}</div>`;
+})()}
 
-${error ? note(t('<b>沒有存檔</b>：{error}', { error: esc(error) })) : ''}
 ${
   s.unconverted.length
     ? note(
@@ -635,8 +715,10 @@ export function recurringEditPage(db: DB, q: URLSearchParams): string {
 <p class="sub">${
     existing
       ? existing.origin === 'app'
-        ? t('#{id} · 在這裡建立，重新匯入不會被清掉', { id: existing.id })
-        : t('#{id} · <b>來自 AceMoney 匯入</b>。改了可以用，但下次重新匯入會被 AceMoney 的版本蓋回去', { id: existing.id })
+        ? t('#{id} · 由本 app 管理，重新匯入不會被清掉', { id: existing.id })
+        : namelessBills(db).has(existing.id)
+          ? t('#{id} · <b>來自 AceMoney 匯入，沒有自己的識別碼（UID）</b>。在這裡修改、過帳或跳過之後，就看不出它是檔案裡的哪一個，<b>這本帳從此不能再匯入 AceMoney 的檔案</b>', { id: existing.id })
+          : t('#{id} · <b>來自 AceMoney 匯入</b>。在這裡修改、過帳或略過之後就由本 app 管理，重新匯入不會蓋回去', { id: existing.id })
       : t('例如：每年 3 月的壽險保費、每月 10 號的信用卡繳款、每季的債券配息')
   }</p>
 
@@ -644,7 +726,7 @@ ${error ? note(t('<b>沒有存檔</b>：{error}', { error: esc(error) })) : ''}
 
 <section class="card">
 <form method="post" action="/recurring/save" class="entry" data-typesync>
-  ${existing ? `<input type="hidden" name="id" value="${existing.id}">` : ''}
+  ${existing ? `<input type="hidden" name="id" value="${existing.id}"><input type="hidden" name="rev" value="${billRev(db, existing.id)}">` : ''}
   <div class="entry-types">
     ${(
       [

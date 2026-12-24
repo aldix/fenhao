@@ -172,7 +172,11 @@ tr.postrow input[type=text]{text-align:right;width:auto}
 form.postform{display:flex;gap:5px;align-items:center}
 form.postform input[type=date]{font-size:12px;padding:3px 5px}
 form.postform input[type=text]{font-size:12px;padding:3px 6px;text-align:right;width:76px}
-form.postform button{font-size:12px;padding:4px 10px}
+form.postform button{font-size:12px;padding:4px 10px;white-space:nowrap}
+/* A fund's purchase goes under the debit, below the line that explains it. */
+form.postform.buys{flex-wrap:wrap;max-width:380px}
+form.postform.buys .line{flex-basis:100%}
+form.postform.buys input[type=text]{width:86px}
 span.tag{display:inline-block;min-width:15px;margin-right:6px;padding:0 4px;border-radius:4px;
   background:var(--ink);color:var(--plane);font-size:10px;font-weight:700;text-align:center;line-height:15px;
   vertical-align:1px}
@@ -204,6 +208,7 @@ tbody tr:last-child td{border-bottom:0}
    width to the token, so the column sizes itself and the row stays one line.
    A <br> inside still breaks, which is how the range keeps its two lines. */
 .nb{white-space:nowrap}
+#undo{scroll-margin-top:108px}  /* linked to from the lists; the header stays on top, two rows of it on a phone */
 .dim{color:var(--muted)}
 .tiny{font-size:11.5px}
 .wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -288,10 +293,12 @@ ul.todo-list li{border-radius:8px}
 ul.todo-list li > a{display:block;padding:8px 10px;font-size:13px}
 ul.todo-list li > a:hover{background:color-mix(in oklab,var(--ink) 5%,transparent)}
 ul.todo-list li.urgent > a{box-shadow:inset 3px 0 0 var(--bad);padding-left:13px}
-.note{background:color-mix(in oklab,var(--warn) 12%,var(--surface));border:1px solid color-mix(in oklab,var(--warn) 34%,transparent);
+.note{--note:color-mix(in oklab,var(--warn) 12%,var(--surface));background:var(--note);border:1px solid color-mix(in oklab,var(--warn) 34%,transparent);
   border-radius:9px;padding:10px 13px;font-size:12.5px;color:var(--ink2);margin-bottom:14px}
 .note b{color:var(--ink);font-weight:600}
 .note + .note{margin-top:-6px}
+/* A table in a note (the rows an entry was recorded with) sits on the note's colour. */
+.note .wrap{--surface:var(--note);margin-top:8px}
 .empty{color:var(--muted);font-size:12.5px;margin:6px 0}
 /* nowrap or the label breaks mid-word in a narrow column: 支出 stacked as
    支／出 and the 999px radius turned the now-square box into a circle. */
@@ -456,6 +463,8 @@ table.rft tr:last-child td{border-bottom:0}
        that and pushes the table wider instead, which is fine -- it scrolls. */
     min-width:6.9em}
   .wrap table tfoot td:first-child{background:var(--surface)}
+  /* Seven short columns in a note: keep each on one line and let the table scroll. */
+  .note .wrap td{white-space:nowrap;max-width:15em;overflow:hidden;text-overflow:ellipsis}
   /* Shadow that appears only while there is more to the right: the local-attached
      layer rides the scroll and covers the scroll-attached one at the end. */
   .wrap{background:
@@ -496,6 +505,12 @@ table.rft tr:last-child td{border-bottom:0}
   font-size:14px;cursor:pointer;user-select:none}
 .seg-btn input:checked + span{background:var(--ink);color:var(--plane);border-color:var(--ink);font-weight:600}
 .seg-btn input:focus-visible + span{outline:2px solid var(--s0);outline-offset:2px}
+/* What this entry cannot change here (edit-policy.ts); the note above the form says why. */
+.entry-grid input:disabled,.entry-grid select:disabled{color:var(--ink2);-webkit-text-fill-color:var(--ink2);opacity:1;
+  background:color-mix(in oklab,var(--ink) 5%,transparent);border:1px dashed var(--rule);cursor:not-allowed}
+.seg-btn input:disabled + span{cursor:not-allowed;border-style:dashed}
+.seg-btn input:disabled:not(:checked) + span{color:var(--muted)}
+.seg-btn input:disabled:checked + span{opacity:.6}
 /* .entry-grid and button.primary live in layout.ts -- shared by every form. */
 div.quick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:14px}
 .chip{font-size:12px;padding:4px 10px;border-radius:999px}

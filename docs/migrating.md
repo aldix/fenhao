@@ -15,7 +15,8 @@ AceMoney's export carries everything, including investments and scheduled bills.
 4. `npm run verify` reconciles every account against AceMoney's list.
 
 You can keep using AceMoney for a while and re-run the import: transactions edited or deleted
-in Fenhao stay as you left them. Format notes: [acemoney-format.md](acemoney-format.md).
+in Fenhao stay as you left them. Some files are refused, without changing anything:
+[importing.md](importing.md) says which. Format notes: [acemoney-format.md](acemoney-format.md).
 
 ## From GnuCash
 

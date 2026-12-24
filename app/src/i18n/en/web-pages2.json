@@ -54,7 +54,6 @@
   "沒有匯率": "No FX rate",
   "以這筆為範本記一筆": "New entry from this one",
   "修改這筆": "Edit entry",
-  "確定刪除這筆？\n\n{date}　{memo}\n\n刪除無法復原，除非另有備份。": "Delete this entry?\n\n{date}  {memo}\n\nThis cannot be undone unless you have a backup.",
   "← 上一頁": "← Previous",
   "下一頁 →": "Next →",
   "{year} 房貸還本（不計入支出）": "{year} mortgage principal (not spending)"

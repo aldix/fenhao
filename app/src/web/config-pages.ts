@@ -50,7 +50,7 @@ import {
 } from '../structured.js';
 import { structuredRisk } from '../risk.js';
 import { accrual } from '../rates.js';
-import { deleteManualPrice, loadManualPriceSeed, manualPriceSecurities, priceRows, saveManualPrice } from '../manual-prices.js';
+import { deleteManualPrice, loadManualPriceSeed, manualPriceSecurities, priceRows, priceSource, saveManualPrice } from '../manual-prices.js';
 import { esc } from './charts.js';
 import { accountLink, card, note, rowIcon, signClass } from './layout.js';
 import { baseCurrency } from '../base-currency.js';
@@ -1010,7 +1010,7 @@ ${card(
           esc(r.currency),
           r.last ? esc(r.last.price) : `<span class="pos">${t('沒有價格')}</span>`,
           r.last ? esc(r.last.date) : '—',
-          r.last ? `<span class="dim tiny">${esc(r.last.source === 'user' ? (r.last.note ?? t('手動')) : r.last.source)}</span>` : '—',
+          r.last ? `<span class="dim tiny">${esc(priceSource(r.last))}</span>` : '—',
           String(r.userMarks),
           `<a class="rowact" href="/prices/edit?security=${r.id}" title="${t('輸入價格')}">${rowIcon('edit')}</a>`,
         ]),

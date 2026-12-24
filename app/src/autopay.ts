@@ -33,7 +33,7 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import type { StatementPlan } from './statement-import.js';
 import { addDays } from './statements/text.js';
-import { nextOccurrence, saveBill, skipBill } from './recurring.js';
+import { nextOccurrence, returnPeriod, saveBill, skipBill, takeOver } from './recurring.js';
 import { listSep, t } from './i18n/index.js';
 
 export interface AutopayBill {
@@ -109,6 +109,8 @@ export interface AutopayWrite {
   to: string;
   before: BillState;
   after: BillState;
+  /** The record of the skipped occurrence, when that is what was written (bill_postings). */
+  skip?: number;
 }
 
 export type AutopayResult = AutopayPlan & {
@@ -310,22 +312,18 @@ export function applyAutopay(db: DB, plan: StatementPlan, protect: ReadonlySet<n
     c.previous = c.bill.amount;
     if (c.action === 'same' || c.action === 'held') continue;
     const before = stateOf(db, c.bill.billId)!;
-    // An imported schedule is the app's once changed here: the next import
-    // replaces whatever it owns, and would put the old amount or the skipped
-    // occurrence back. import-ledger skips bills kept this way.
-    if (c.bill.origin === 'acemoney') {
-      db.prepare("UPDATE bills SET origin = 'app' WHERE id = ?").run(c.bill.billId);
-      db.prepare("UPDATE transactions SET origin = 'app' WHERE id = ? AND bill_id = ?").run(c.bill.templateId, c.bill.billId);
-    }
+    let skip: number | undefined;
+    takeOver(db, c.bill.billId);
     if (c.action === 'update') {
       const minor = Number(D.toMinor(c.amount));
       setAmount.run(minor, minor, c.bill.templateId, c.bill.billId);
     } else {
-      const r = skipBill(db, c.bill.billId);
+      const r = skipBill(db, c.bill.billId, { period: c.bill.date });
       if (!r.ok) throw new Error(r.error);
+      skip = r.record;
     }
     const { billId, templateId, date, from, to } = c.bill;
-    writes.push({ billId, templateId, date, from, to, before, after: stateOf(db, billId)! });
+    writes.push({ billId, templateId, date, from, to, before, after: stateOf(db, billId)!, ...(skip === undefined ? {} : { skip }) });
   }
   return { ...p, applied: true, writes };
 }
@@ -369,6 +367,7 @@ export function syncAutopay(db: DB, plan: StatementPlan, prior: StoredAutopay | 
         w.billId,
       );
       db.prepare('UPDATE bills SET next_date = ?, number_of_payments = ?, origin = ? WHERE id = ?').run(w.before.nextDate, w.before.payments, w.before.origin, w.billId);
+      if (w.skip !== undefined) returnPeriod(db, w.skip);
       reverted.push(w);
     }
   const r = applyAutopay(db, plan, protectedBills(kept));

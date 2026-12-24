@@ -841,11 +841,10 @@ export function commitStatement(db: DB, plan: StatementPlan, opts: CommitOptions
  * they were). The batch row stays, stamped `undone_at`.
  */
 export function undoStatementBatch(db: DB, batchId: number): { ok: boolean; removed?: number; error?: string } {
-  const b = db.prepare("SELECT mapping, undone_at FROM import_batches WHERE id = ? AND kind = 'statement'").get(batchId) as
-    | { mapping: string | null; undone_at: string | null }
+  const b = db.prepare("SELECT mapping FROM import_batches WHERE id = ? AND kind = 'statement'").get(batchId) as
+    | { mapping: string | null }
     | undefined;
   if (!b) return { ok: false, error: t('找不到這批帳單匯入') };
-  if (b.undone_at) return { ok: false, error: t('這批已經撤銷過了') };
   let journal: Journal | null = null;
   try {
     journal = JSON.parse(b.mapping ?? 'null') as Journal | null;
@@ -855,6 +854,7 @@ export function undoStatementBatch(db: DB, batchId: number): { ok: boolean; remo
   let removed = 0;
   try {
     db.transaction(() => {
+      // Also refuses a batch that was undone already.
       const r = undoBatch(db, batchId);
       if (!r.ok) throw new Error(r.error ?? t('撤銷失敗'));
       removed = r.removed ?? 0;
@@ -873,7 +873,7 @@ export function undoStatementBatch(db: DB, batchId: number): { ok: boolean; remo
             m.last4,
           );
       }
-    })();
+    }).immediate();
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

@@ -1,0 +1,4 @@
+{
+  "單價和這檔基金的報價差很多，請先確認。這次沒有存檔。": "The price is far from this fund's quote; please confirm it first. Nothing was saved.",
+  "剛才按的是「單價沒有錯」，但現在填的內容裡已經沒有基金的買進，所以沒有存檔。請把買進的資料補回來；如果本來就不記買進，改按一般的按鈕。": "You confirmed a price, but there is no fund purchase left in what is filled in, so nothing was saved. Fill the purchase in again; if there is none to record, use the ordinary button."
+}

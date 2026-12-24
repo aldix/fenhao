@@ -99,7 +99,7 @@ function batchesCard(db: DB, highlight: number | null): string {
           (b.undoneAt
             ? ` · <span class="dim">${t('已撤銷')}</span>`
             : ` · ${t('對帳')} ${bad ? `<span class="pos">${tn('{n} 項對不上', bad)}</span>` : `<span class="neg">${t('全部相符')}</span>`} · ` +
-              `<form method="post" action="/import/book/undo" style="display:inline" data-confirm="${esc(t('撤銷第 {batch} 批？會刪除它寫入的 {n} 筆交易，以及它建立而沒有其他東西用到的帳戶、分類、標的。', { batch: b.id, n: b.remaining }))}">` +
+              `<form method="post" action="/import/book/undo" style="display:inline" data-confirm="${esc(t('撤銷第 {batch} 批？會刪除這批的 {n} 筆交易（包含之後補上的資金轉帳），以及它建立而沒有其他東西用到的帳戶、分類、標的。', { batch: b.id, n: b.remaining }))}">` +
               `<input type="hidden" name="batch" value="${b.id}"><button type="submit">${t('撤銷')}</button></form>`) +
           '</p>';
         const detail =

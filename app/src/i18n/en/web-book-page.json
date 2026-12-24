@@ -25,7 +25,7 @@
     "other": "{n} mismatches"
   },
   "全部相符": "all match",
-  "撤銷第 {batch} 批？會刪除它寫入的 {n} 筆交易，以及它建立而沒有其他東西用到的帳戶、分類、標的。": "Undo batch {batch}? This deletes the {n} transactions it wrote, and the accounts, categories and securities it created that nothing else uses.",
+  "撤銷第 {batch} 批？會刪除這批的 {n} 筆交易（包含之後補上的資金轉帳），以及它建立而沒有其他東西用到的帳戶、分類、標的。": "Undo batch {batch}? This deletes its {n} transactions, funding transfers added to them since included, and the accounts, categories and securities it created that nothing else uses.",
   "撤銷": "Undo",
   "略過 {n} 筆（原因）": {
     "one": "Skipped {n} (why)",

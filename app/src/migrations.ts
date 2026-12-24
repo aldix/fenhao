@@ -252,6 +252,83 @@ export const MIGRATIONS: readonly Migration[] = [
         CREATE INDEX ix_coupon_postings_transaction ON coupon_postings(transaction_id);
       `),
   },
+  {
+    version: 10,
+    name: 'Recurring postings: which occurrence each one settled, its rows, and the schedule before and after',
+    up: (db) =>
+      db.exec(`
+        -- One row for each occurrence of a schedule that was posted or skipped
+        -- (recurring.ts). period is the date it was scheduled for; the entry
+        -- keeps the day it was paid. The schedule before and after makes an undo
+        -- exact, also when the last payment was the final one. They are NULL for
+        -- a posting that replaced an undone one, which moved nothing.
+        --
+        -- A row stays when its posting is undone (undone_at). returned = 1: the
+        -- schedule went back to it. returned = 0: it did not, because a later
+        -- period had been posted or skipped or the schedule was edited, and the
+        -- period can be posted again without using another payment.
+        --
+        -- AUTOINCREMENT: the journal of an agent's delete refers to a row here,
+        -- which must never come to mean another one. Deleting a schedule
+        -- outright takes its rows along. Postings from before this table have
+        -- none: what their schedule was is not guessed.
+        CREATE TABLE bill_postings (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            bill_id         INTEGER NOT NULL REFERENCES bills(id) ON DELETE CASCADE,
+            kind            TEXT NOT NULL CHECK (kind IN ('post', 'skip')),
+            period          TEXT NOT NULL,
+            entries         INTEGER NOT NULL,          -- how many rows it wrote; 0 for a skip
+            frequency       TEXT,
+            next_before     TEXT,
+            payments_before INTEGER,                   -- NULL also for a schedule without an end
+            next_after      TEXT,
+            payments_after  INTEGER,
+            created_at      TEXT NOT NULL,
+            undone_at       TEXT,
+            returned        INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX ix_bill_postings_bill ON bill_postings(bill_id, period);
+        -- One standing posting for each period, whoever writes.
+        CREATE UNIQUE INDEX ux_bill_postings_standing ON bill_postings(bill_id, period) WHERE kind = 'post' AND undone_at IS NULL;
+        -- The rows a posting wrote, and what each one is.
+        CREATE TABLE bill_posting_rows (
+            transaction_id  INTEGER PRIMARY KEY REFERENCES transactions(id),
+            posting_id      INTEGER NOT NULL REFERENCES bill_postings(id),
+            part            TEXT NOT NULL CHECK (part IN ('payment', 'principal', 'interest', 'purchase'))
+        );
+        CREATE INDEX ix_bill_posting_rows_posting ON bill_posting_rows(posting_id);
+        -- Which rows belong together is asked for every row of a list that can be deleted.
+        CREATE INDEX ix_tx_from_bill ON transactions(from_bill, date) WHERE from_bill IS NOT NULL;
+        CREATE INDEX ix_tx_pair ON transactions(pair_id) WHERE pair_id IS NOT NULL;
+      `),
+  },
+  {
+    version: 11,
+    name: 'Deleted imports: a record for each deletion, not one to a uid',
+    up: (db) =>
+      db.exec(`
+        -- Two of an AceMoney file can have one uid. With one record between
+        -- them, an agent's undo of one deletion took out what kept the other
+        -- one from coming back. Each has its own now, and the journal of an
+        -- agent's delete refers to it by id. Two deletions of one uid from
+        -- before this still share a record: nothing says that there were two.
+        --
+        -- AUTOINCREMENT: an id must never come to mean another deletion.
+        ALTER TABLE deleted_imports RENAME TO deleted_imports_by_uid;
+        CREATE TABLE deleted_imports (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            uid        TEXT,               -- NULL: it had none of its own, and no file can be told to have it or not
+            deleted_at TEXT NOT NULL,
+            account    TEXT,               -- for the audit trail; the row itself is gone
+            date       TEXT,
+            amount     INTEGER,
+            note       TEXT
+        );
+        INSERT INTO deleted_imports (uid, deleted_at, account, date, amount, note)
+          SELECT uid, deleted_at, account, date, amount, note FROM deleted_imports_by_uid ORDER BY deleted_at, rowid;
+        DROP TABLE deleted_imports_by_uid;
+      `),
+  },
 ];
 
 /**

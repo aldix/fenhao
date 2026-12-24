@@ -159,7 +159,7 @@ positive and leaving its account. Each result has a one-line summary and structu
 | `holdings` | Positions: quantity, average cost, price with date and source, stale / unpriced / disabled-source flags, market value |
 | `spending_by_category` | Income and expense by category for a period, each entry converted at its own date |
 | `income` | Investment income received over 12 months (by holding) and expected over the next 12 |
-| `recurring_due` | Bills due within N days, overdue ones included, with an "already entered by hand?" hint |
+| `recurring_due` | Bills due within N days, overdue ones included, with the payments left and an "already entered by hand?" hint; and `undone_periods`, earlier payments that were posted and undone |
 | `cash_forecast` | Cash accounts that go negative within N days if nothing is done |
 | `ledger_health` | The 帳本健康度 page's checks (one implementation, `health.ts`): baseline check, balance assertions, unmapped category roles, unconverted currencies, unpriced and stale positions, disabled sources, stale FX, gaps in the FX history into the base currency (`base_currency`, `fx_history_gaps`), possible duplicates, uncategorised entries, overdue bills; a score and a `fix_at` page per check |
 | `list_assertions` | Balance assertions (statement balances the user recorded) with the ledger balance on that date and the difference; optionally for one account |
@@ -174,15 +174,49 @@ With write access:
 |---|---|
 | `propose_entry` | One expense, income or transfer → draft and preview. Writes nothing |
 | `propose_entries` | Up to 50 entries as one draft (one batch) |
-| `propose_bill_post` | One occurrence of a recurring bill, as the 過帳 button would write it (a mortgage as three legs, a fund purchase with its buy) |
-| `propose_trade` | A buy, sell, `add_shares` (bonus or transferred-in shares, zero cost) or `remove_shares` in an investment account: security by id, quote symbol or name; quantity, price, fee, tax, date. `funding_account` writes the cash leg as the entry form's 資金來源 does (money in for a buy, proceeds out for a sell, same currency). The preview shows the trade row, the holding's quantity before and after, and the balances |
+| `propose_bill_post` | One payment of a recurring bill, as the 過帳 button would write it (a mortgage as three legs, a fund purchase with its buy). `period` is the scheduled date it settles, `date` the day it was paid; when they differ, `period` is required ([below](#recurring-bills)). `to_amount` is what a transfer adds to the other account, when that is another figure. A fund purchase has a `price_check`, as in `propose_trade` |
+| `propose_trade` | A buy, sell, `add_shares` (bonus or transferred-in shares, zero cost) or `remove_shares` in an investment account: security by id, quote symbol or name; quantity, price, fee, tax, date. `funding_account` writes the cash leg as the entry form's 資金來源 does (money in for a buy, proceeds out for a sell, same currency). The preview shows the trade row, the holding's quantity before and after, and the balances; for a buy of a fund also `price_check`, its price against the fund's last quote ([below](#trades-dividends-edits-and-deletes)) |
 | `propose_dividend` | `kind=dividend` (by security: income on the holding with its dividend trade, the withholding/fee row, the sweep to `to_account`; `bonus_shares` adds a zero-cost `add_shares` row) or `kind=coupon` / `interest` (a bond or structured-note account), through the 配息 and 債券 pages' own posting |
-| `propose_edit` | Change an entry's date, amount, `to_amount`, category, payee or memo by id, through the edit form's path |
-| `propose_delete` | Delete an entry by id, as the delete button does: a posted bill's legs together (the bill becomes due again), a trade with its funding leg, a dividend posting whole |
+| `propose_edit` | Change an entry's date, amount, `to_amount`, category, payee or memo by id, by the entry form's rule ([below](#what-an-edit-can-change)) |
+| `propose_delete` | Delete an entry by id, as the delete button does: a posted bill's legs together (what its schedule does is in the preview, [below](#recurring-bills)), a trade with its funding leg, a dividend posting whole. A bill posting with a leg missing or one too many is refused, and so is undoing the batch that wrote it, until its rows are sorted out |
 | `confirm_draft` | Write a draft after the user approved it; returns the ids, the batch and the verify result |
 | `discard_draft` | Drop a draft |
 | `list_agent_batches` | Batches this connection wrote |
 | `undo_batch` | Reverse one batch, then verify: new entries are deleted, an edit is put back as it was, deleted entries come back with their ids |
+
+### Recurring bills
+
+A bill's scheduled dates are its payments. Each is posted or skipped once and uses one of the
+payments left, if the bill has an end.
+
+- A draft is about one `period`. It is refused at confirm when the bill was posted, skipped or
+  edited since the proposal, so confirming a stale draft cannot post the next payment. A day
+  that is not the bill's next date is refused without a `period`: an early or late payment does
+  not say which one it was. One bill has at most one posting on a day.
+- The buy of a monthly fund purchase needs `quantity` and `price` (`commission` when there is a
+  fee). With none of the three only the debit is posted; with some of them, or for a bill that
+  does not pay into an investment account, the proposal is refused.
+- Some of a posting is read from the ledger when it is written: the split of a mortgage payment
+  from the loan and the last interest on record, the fund a debit buys from the last purchase in
+  its account. Confirming reads it again, and what comes out has to be what the preview showed:
+  the same rows with the same dates, accounts, currencies, amounts, categories and trade. If an
+  earlier payment was corrected meanwhile, or the loan's terms or an account were changed, nothing
+  is written and the draft has to be proposed again. Entries that change none of this do not
+  matter.
+- Deleting the latest posting, or undoing the batch that wrote it, puts the schedule back as it
+  was: next date and payments left. If a later payment was posted or skipped, or the schedule was
+  edited, it stays, and the preview and the result say why.
+- All that the preview of a deletion says of the schedule is part of the draft: where it stands,
+  what it goes back to or why it stays, and whether the payment can be posted again. When one of
+  these is not so any more at confirm, nothing is deleted and the draft has to be proposed again,
+  even if no entry changed. Deleting the schedule, for one, ends what an older draft promised:
+  that the payment can be posted again.
+- A payment undone that way is listed in `undone_periods`. Proposing it again by its `period` uses
+  no further payment and moves nothing. A skipped payment is not one of these.
+- A posting from before Fenhao kept this record does not tell what the schedule was before it, and
+  that is never guessed. If it may have been the latest, deleting it is refused unless
+  `entries_only` is given, which removes its entries and leaves the schedule alone. Ask the user
+  first; they can set the next date and the payments left on the schedule's form.
 
 ### Trades, dividends, edits and deletes
 
@@ -196,25 +230,84 @@ Each of these writes through the function the web form uses, so the rules are th
   **The double-debit trap:** if the account already holds enough cash for a buy (a 定期定額
   whose bill posting already moved the money), the funding leg is dropped with a warning,
   unless `force_funding` says new money really moves.
+- **The price of a fund buy** is compared with the fund's last quote on or before that day, for
+  a trade, a recurring purchase and an edit that moves a buy to another day. `price_check` has
+  the units, both prices with their currency and date, the quote's source and the `result`:
+  `near_quote`, `far_from_quote` (below half or above twice the quote: usually units and price
+  the wrong way round, or another fund's figures), `no_quote` or `other_currency` (not
+  compared). `same_buys` lists the buys on record already with the same units and price on that
+  day. Every result but `near_quote` comes with a warning to show the user. The web form asks
+  before it saves such a price; an agent's draft can be confirmed once the user has seen both
+  prices. If the comparison is another one at confirm (a new quote, the same buy recorded
+  meanwhile), the draft is refused and has to be proposed again.
 - **Dividends and coupons** use the category roles (`dividend`, `investment_fee`,
   `bond_coupon`). If a role has no category, the proposal is refused with
   「未對應：請在分類設定指定『…』」, never posted uncategorised. The money must land in an
   account of the holding's currency.
-- **Edits** go through the edit form's path, so an imported entry is *adopted* exactly as the
-  form adopts it (`origin` becomes `app`, `adopted=1`, the uid stays so a re-import skips it).
-  Not editable here: a recurring-bill template, one leg of a posted bill (delete the posting
-  and post it again), one row of a dividend or coupon posting, a trade's amount (it follows
-  from quantity and price) and an entry split across categories.
+- **Edits** follow the entry form's rule, judged on the entry and every row it is linked to
+  ([what an edit can change](#what-an-edit-can-change)). Only what changes is written: links,
+  tags, cleared states and the memos of splits stay as they are, and an imported entry is
+  *adopted* exactly as the form adopts it (`origin` becomes `app`, `adopted=1`, the uid stays
+  so a re-import skips it). One without a uid of its own cannot be found in a file again: the
+  preview warns that no AceMoney file can be imported into the ledger after that, and so does the
+  preview of posting such a schedule.
 - **Deletes** remove what the delete button removes. An imported entry's uid goes to
-  `deleted_imports`, so a re-import does not bring it back.
+  `deleted_imports`, so a re-import does not bring it back: also when it was edited here first,
+  or when the id given is that of the cash leg its trade got here. One without a uid of its own is
+  deleted only once it was edited here; until then the answer is to delete it in AceMoney.
 - **Undo.** A trade or dividend is new rows and undo deletes them. An edit or delete changes
   rows that already exist, so confirming keeps a journal with the batch: the rows as they
-  were and as the write left them (and a posted bill's schedule). Undo puts the old rows back
-  with their own ids, removes the `deleted_imports` record it added and moves the bill's
-  schedule back, but only if nothing changed since: if the entry was edited again, or the
-  bill posted again, undo refuses rather than overwrite that.
+  were and as the write left them (and a posted bill's schedule, when the delete moved it).
+  Undo puts the old rows back with their own ids (the split lines of an entry get new ones when
+  a later entry has theirs), removes the `deleted_imports` record it added (another deletion of
+  the same uid has its own) and moves such a schedule back, but only if nothing changed since:
+  if the entry was edited again, if the schedule that was moved has been used or edited, or if
+  the bill was deleted, undo refuses rather than overwrite that. It also refuses when the same
+  payment was posted again by now, or another posting of that bill stands on that day, and names
+  it. Move or delete that one, then undo again. A buy or a sale does not come back beside another
+  trade of that day, account and security when AceMoney entries were imported since and the two
+  could have changed places: which came first decides what the units left have cost.
+- **Undoing two batches, of which one deleted what the other wrote.** Undo the deletion first:
+  the entries are back, and the batch that wrote them can be undone too. The other way round is
+  refused as long as nothing else of that batch is left, because undoing it would delete nothing
+  and end it. A batch with entries left can always be undone (an imported file, say), and what
+  was deleted from it before does not come back: undoing that deletion is refused.
+- **What undo leaves.** A payee created by a confirmed draft stays in the payee list after the
+  batch is undone, as after undoing a CSV import: other entries may use the name by then, and
+  an unused one changes no figure.
 - A draft is checked again at confirm: if the entry changed between proposal and
   confirmation, it is refused and has to be proposed again.
+
+### What an edit can change
+
+Payee and memo can change on every entry except a recurring bill's template. The rest depends
+on what the entry is, because one row of a group must not end up contradicting the others:
+
+| Entry | Also | Corrected another way |
+|---|---|---|
+| One row, no links | date, amount, `to_amount`, category | |
+| Split across categories | date | Delete it and propose one entry per category |
+| Buy or sell | date, category | The amount is quantity × price ± fee: correct those in the web form (its cash leg follows), or delete and propose the trade again |
+| The cash leg of a trade | date (the settlement date) | Its amount and accounts follow the trade |
+| Payout with the security it came from, or a one-row recurring posting | date, amount, `to_amount`, category (a payout's needs the same role) | |
+| Dividend or coupon posting, a reinvested dividend, any other linked rows | | Delete it (all its rows go) and record it again |
+| Monthly fund purchase | | Quantity, price and fee in the web form; the debit by undoing the posting and posting it again |
+| Mortgage payment | the amount of each of its three rows | Its date or accounts by undoing the posting and posting it again |
+
+A refusal names the field, the reason and the tools that correct it. A field given with the
+value it has is no change, also where it is locked. Correcting one row of a mortgage payment
+leaves the other two as they are: when they no longer add up, the preview says by how much, so
+the statement can settle which row to correct next; a principal or interest of `0` is accepted
+there. Rows are linked only by what was recorded with them; two entries on the same day for the
+same amount are not a group, and a missing row is never guessed.
+
+Two things the preview points out:
+
+- **An estimate.** The memo of a mortgage split that Fenhao worked out says that it is derived.
+  A new memo is stored beside those words, which stay until the amount is corrected: the next
+  month's interest is calibrated on the bank's figures, and an estimate must not pass for one.
+- **No received amount.** An imported transfer can have none on record; its destination is then
+  credited nothing. Correcting `amount` alone leaves it so. `to_amount` records it.
 
 Balance assertions and category roles are not writable by agents: an assertion is the
 user's own reading of a statement, and a role decides how every figure is computed. Both
@@ -223,7 +316,8 @@ are set in the web UI (account page, 分類角色).
 Preview warnings: possible duplicate (same rule as the CSV import: same account, date and
 signed amount, compatible payee), unusual amount (more than three times the largest of the
 category's entries over two years), dated before the baseline, dated in the future, closed
-account, new payee, no category. Categories must be existing full names; an unknown one is
+account, new payee, no category, the price of a fund buy far from the fund's quote or not
+compared with one. Categories must be existing full names; an unknown one is
 refused, never created.
 
 Ratios and rates in the investment tools (buffers, shares, yields) are decimal-string

@@ -11,6 +11,10 @@
  *
  * Callers get a structured clone by default, so sorting or editing a result cannot
  * leak into the next caller's copy.
+ *
+ * `atOneMoment` is here because the two have to agree: what is computed from the
+ * ledger as it was at one moment is kept for that moment, not for the file as it
+ * has become meanwhile.
  */
 import { statSync } from 'node:fs';
 import type { DB } from './db.js';
@@ -42,6 +46,33 @@ function cacheable(db: DB): boolean {
   return !db.memory && !!db.name && db.name !== ':memory:';
 }
 
+/** The connections that are reading at one moment, each with the file's stamp then; null when it changed just as they began. */
+const moments = new WeakMap<DB, string | null>();
+
+/**
+ * Run `read`, all of it on the ledger as it is now: nothing that another process
+ * writes meanwhile is seen. Every page is read this way. It lists an entry and
+ * then asks what deleting it would take (deleteKey, entry.ts); by that time the
+ * id could be another entry's, and the button would be for one the page does not
+ * show. Inside a transaction that is open already, that one's moment is kept.
+ */
+export function atOneMoment<T>(db: DB, read: () => T): T {
+  if (db.inTransaction) return read();
+  return db
+    .transaction(() => {
+      const stamp = fileStamp(db.name);
+      // BEGIN alone reads nothing: the moment is that of the first query.
+      db.prepare('SELECT 1 FROM sqlite_master').get();
+      moments.set(db, fileStamp(db.name) === stamp ? stamp : null);
+      try {
+        return read();
+      } finally {
+        moments.delete(db);
+      }
+    })
+    .deferred();
+}
+
 /**
  * `clone: false` hands out the cached object itself -- for results that hold
  * functions (structuredClone refuses those) and that no caller modifies.
@@ -52,12 +83,15 @@ export function ledgerMemo<T>(db: DB, key: string, compute: () => T, opts: { clo
   // Results may carry user-facing text (health items, notes, labels), so the UI
   // locale is part of every key: the same ledger in two languages is two results.
   const lk = `${key}\u0000${locale()}`;
-  const k = `${db.name}\u0000${lk}\u0000${fileStamp(db.name)}`;
+  const moment = moments.get(db);
+  // It is not known which stamp goes with what is read here, so nothing is looked up or kept.
+  if (moment === null) return compute();
+  const k = `${db.name}\u0000${lk}\u0000${moment ?? fileStamp(db.name)}`;
   if (store.has(k)) return copy(store.get(k) as T);
   const value = compute();
   // Stamp again: if the ledger changed while computing, don't keep a result that
-  // may mix before and after.
-  if (`${db.name}\u0000${lk}\u0000${fileStamp(db.name)}` === k) {
+  // may mix before and after. One computed at one moment does not.
+  if (moment !== undefined || `${db.name}\u0000${lk}\u0000${fileStamp(db.name)}` === k) {
     if (store.size >= MAX) store.delete(store.keys().next().value as string);
     store.set(k, value);
   }

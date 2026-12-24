@@ -12,7 +12,7 @@
 import { errorText, sourceEnabled } from './sources.js';
 import type { DB } from './db.js';
 import { existsSync } from 'node:fs';
-import { LEGACY_DB, open, openLegacy, setMeta } from './db.js';
+import { LEGACY_DB, open, openLegacy } from './db.js';
 import { upsertAssetClasses } from './init.js';
 import { seedBondTerms } from './bonds.js';
 import { importLedger } from './import-ledger.js';
@@ -215,6 +215,67 @@ export async function seed(): Promise<void> {
   const db = open();
   const legacy = openLegacy();
 
+  // The directory first: what follows is one transaction, which cannot wait for
+  // the network.
+  const listings = await refreshListings(db);
+  for (const f of listings.failed) console.log(`  ! 台股名錄 ${f.board}：${f.error}`); // i18n-ignore: terminal output
+
+  // All of it or none. A later step puts back what an earlier one resets (the
+  // class of a security, the category of a payout), so an import that stops
+  // half way, on a mistake in a seed file say, would leave wrong figures.
+  const { investments, prices, ledger, loans, bonds, manual, props, policies, pension, structured, unders, cards, corrected } =
+    db.transaction(() => rebuild(db, legacy)).immediate();
+
+  const auto = db.prepare("SELECT COUNT(*) n FROM securities WHERE quote_source != 'manual'").get() as { n: number };
+  const fixed = db
+    .prepare("SELECT COUNT(*) n FROM securities WHERE legacy_symbol IS NULL AND quote_source != 'manual'")
+    .get() as { n: number };
+
+  // i18n-ignore-start: terminal output of the AceMoney import
+  console.log(`信用卡          ${cards} 張推出繳款日`);
+  console.log(`台股名錄        ${listings.count} 檔`);
+  console.log(`幣別            ${(db.prepare('SELECT COUNT(*) n FROM currencies').get() as { n: number }).n}`);
+  console.log(`標的            ${investments}（可自動報價 ${auto.n}，其中 ${fixed.n} 檔是靠中文名補回代號）`);
+  console.log(`歷史報價        ${prices}`);
+  console.log(`貸款            ${loans} 筆`);
+  console.log(`債券條件        ${bonds} 檔`);
+  console.log(
+    corrected.unmapped
+      ? `分類修正        略過（${corrected.unmapped}）`
+      : `分類修正        ${corrected.categorised} 筆補上分類、${corrected.recategorised} 筆改正` +
+          `（${corrected.unchanged} 筆本來就對）`,
+  );
+  console.log(
+    `人工估值        ${manual.inserted} 筆（${manual.securities} 檔未上市標的）` +
+      (manual.removed ? ` · 清掉 ${manual.removed} 筆已被取代的舊報價` : ''),
+  );
+  console.log(`不動產          ${props} 筆`);
+  console.log(`保單估值        ${policies} 筆`);
+  console.log(`勞退對帳單      ${pension} 份`);
+  console.log(`結構型商品      ${structured} 檔（連結標的 ${unders} 檔）`);
+  console.log(
+    `帳本            帳戶 ${ledger.accounts} · 分類 ${ledger.categories}${ledger.categoriesMerged ? `（另 ${ledger.categoriesMerged} 個併入既有分類）` : ''} · 交易 ${ledger.transactions} ` +
+      `· 分類明細 ${ledger.splits} · 投資交易 ${ledger.trades} · 週期帳單 ${ledger.bills}`,
+  );
+
+  // Seeding alone leaves fx_rates empty, and an empty fx_rates values every
+  // foreign holding at zero without erroring. Say so rather than let the next
+  // page load quietly report a net worth tens of millions too low.
+  const fx = db.prepare('SELECT COUNT(*) AS n FROM fx_rates').get() as { n: number };
+  if (fx.n === 0) {
+    console.log('\n⚠  匯率表是空的 — 非台幣資產目前會被算成 0。');
+    console.log('   請接著執行：npm run backfill && npm run refresh（或直接 npm run setup）');
+    if (!sourceEnabled('yahoo'))
+      console.log('   匯率來自 Yahoo Finance（非官方來源，預設關閉）：先設定 FENHAO_UNOFFICIAL_QUOTES=yahoo');
+  }
+  // i18n-ignore-end
+
+  db.close();
+  legacy.close();
+}
+
+/** Everything the AceMoney file and the seed files say. */
+function rebuild(db: DB, legacy: DB) {
   // Nothing is rebuilt wholesale. Everything here is upserted on its legacy id
   // so that re-importing from AceMoney keeps the quotes and FX rates already
   // fetched -- a destructive re-seed would silently roll prices back to the
@@ -234,9 +295,6 @@ export async function seed(): Promise<void> {
       cur.run(c.code, c.name, c.id);
     }
   })();
-
-  const listings = await refreshListings(db);
-  for (const f of listings.failed) console.log(`  ! 台股名錄 ${f.board}：${f.error}`); // i18n-ignore: terminal output
 
   const byName = new Map<string, { code: string; board: Board }>();
   const boardByCode = new Map<string, Board>();
@@ -403,54 +461,5 @@ export async function seed(): Promise<void> {
   // Must run after the ledger import: it reads payment history.
   const cards = seedCardTerms(db);
 
-  setMeta(db, 'seeded_from', 'acemoney.sqlite');
-  setMeta(db, 'seeded_at', new Date().toISOString());
-
-  const auto = db.prepare("SELECT COUNT(*) n FROM securities WHERE quote_source != 'manual'").get() as { n: number };
-  const fixed = db
-    .prepare("SELECT COUNT(*) n FROM securities WHERE legacy_symbol IS NULL AND quote_source != 'manual'")
-    .get() as { n: number };
-
-  // i18n-ignore-start: terminal output of the AceMoney import
-  console.log(`信用卡          ${cards} 張推出繳款日`);
-  console.log(`台股名錄        ${listings.count} 檔`);
-  console.log(`幣別            ${(db.prepare('SELECT COUNT(*) n FROM currencies').get() as { n: number }).n}`);
-  console.log(`標的            ${investments.length}（可自動報價 ${auto.n}，其中 ${fixed.n} 檔是靠中文名補回代號）`);
-  console.log(`歷史報價        ${prices}`);
-  console.log(`貸款            ${loans} 筆`);
-  console.log(`債券條件        ${bonds} 檔`);
-  const corrected = applyCorrections(db);
-  console.log(
-    corrected.unmapped
-      ? `分類修正        略過（${corrected.unmapped}）`
-      : `分類修正        ${corrected.categorised} 筆補上分類、${corrected.recategorised} 筆改正` +
-          `（${corrected.unchanged} 筆本來就對）`,
-  );
-  console.log(
-    `人工估值        ${manual.inserted} 筆（${manual.securities} 檔未上市標的）` +
-      (manual.removed ? ` · 清掉 ${manual.removed} 筆已被取代的舊報價` : ''),
-  );
-  console.log(`不動產          ${props} 筆`);
-  console.log(`保單估值        ${policies} 筆`);
-  console.log(`勞退對帳單      ${pension} 份`);
-  console.log(`結構型商品      ${structured} 檔（連結標的 ${unders} 檔）`);
-  console.log(
-    `帳本            帳戶 ${ledger.accounts} · 分類 ${ledger.categories}${ledger.categoriesMerged ? `（另 ${ledger.categoriesMerged} 個併入既有分類）` : ''} · 交易 ${ledger.transactions} ` +
-      `· 分類明細 ${ledger.splits} · 投資交易 ${ledger.trades} · 週期帳單 ${ledger.bills}`,
-  );
-
-  // Seeding alone leaves fx_rates empty, and an empty fx_rates values every
-  // foreign holding at zero without erroring. Say so rather than let the next
-  // page load quietly report a net worth tens of millions too low.
-  const fx = db.prepare('SELECT COUNT(*) AS n FROM fx_rates').get() as { n: number };
-  if (fx.n === 0) {
-    console.log('\n⚠  匯率表是空的 — 非台幣資產目前會被算成 0。');
-    console.log('   請接著執行：npm run backfill && npm run refresh（或直接 npm run setup）');
-    if (!sourceEnabled('yahoo'))
-      console.log('   匯率來自 Yahoo Finance（非官方來源，預設關閉）：先設定 FENHAO_UNOFFICIAL_QUOTES=yahoo');
-  }
-  // i18n-ignore-end
-
-  db.close();
-  legacy.close();
+  return { investments: investments.length, prices, ledger, loans, bonds, manual, props, policies, pension, structured, unders, cards, corrected: applyCorrections(db) };
 }

@@ -127,14 +127,17 @@ export function seedBondTerms(db: DB): number {
      ON CONFLICT(account_id) DO UPDATE SET
        issuer = excluded.issuer, identifier = excluded.identifier, face_value = excluded.face_value,
        coupon_rate = excluded.coupon_rate, coupon_frequency = excluded.coupon_frequency,
-       maturity_date = excluded.maturity_date, price_source = excluded.price_source,
+       maturity_date = excluded.maturity_date,
        quote_url = excluded.quote_url, source = excluded.source, note = excluded.note,
        coupon_stepped = excluded.coupon_stepped,
-       -- a live mark already fetched beats the seeded snapshot
-       market_price = CASE WHEN bond_terms.price_source = 'public.com'
-                             AND bond_terms.market_price_date > excluded.market_price_date
-                           THEN bond_terms.market_price ELSE excluded.market_price END,
-       market_price_date = MAX(bond_terms.market_price_date, excluded.market_price_date)`,
+       -- a live mark already fetched beats the seeded snapshot: all of it, or none
+       ${['market_price', 'market_price_date', 'market_ytm', 'price_source']
+         .map(
+           (c) => `${c} = CASE WHEN bond_terms.price_source = 'public.com'
+                             AND bond_terms.market_price_date > COALESCE(excluded.market_price_date, '')
+                           THEN bond_terms.${c} ELSE excluded.${c} END`,
+         )
+         .join(', ')}`,
   );
   const clearSteps = db.prepare('DELETE FROM bond_coupon_steps WHERE account_id = ?');
   const insStep = db.prepare(

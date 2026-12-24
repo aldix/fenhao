@@ -35,6 +35,7 @@ import {
 import { hostAllowed, hostPolicy, localPath, sameOrigin, setSecurityHeaders, type HostPolicy } from './security.js';
 import { APP_DB, open } from '../db.js';
 import { ledgerLocaleAt } from '../locale.js';
+import { atOneMoment } from '../memo.js';
 import { listSep, N_, t, withLocale } from '../i18n/index.js';
 import { NAV, page } from './layout.js';
 import { servePwa } from './pwa.js';
@@ -69,7 +70,7 @@ import { anomaliesPage, carryPage, importPage, incomeReceivedPage, structuredPag
 import { adoptLastAmount, dismissDuplicate } from '../anomalies.js';
 import { applySinopac, planSinopac, readSinopacReport, saveSinopacReport } from '../brokers.js';
 import { backfillSecurity } from '../history.js';
-import { accountEditPage, accountPage, accountsPage, newEntryPage, securityNewPage } from './pages3.js';
+import { accountEditPage, accountPage, accountsPage, categoryPost, entryPost, newEntryPage, securityNewPage } from './pages3.js';
 import {
   cardEditPage,
   cardsPage,
@@ -81,6 +82,7 @@ import {
 } from './pages4.js';
 import { deleteAccount, saveAccount } from '../accounts.js';
 import { saveSecurity } from '../securities.js';
+import { askingFundPrice } from '../fund-price.js';
 import { postCoupon, skipCoupon, unskipCoupon } from '../coupons.js';
 import {
   DUE_LOOKAHEAD_DAYS,
@@ -95,15 +97,12 @@ import {
 import { deleteInstalment, saveCard, saveInstalment } from '../cards.js';
 import { postDividend } from '../dividends.js';
 import {
-  addEntry,
-  createCategory,
   deleteCategory,
   deleteEntry,
   hideStaleCategories,
   resolveCategory,
   setCategoryHidden,
   unhideAllCategories,
-  type EntryInput,
 } from '../entry.js';
 import { jobBanner, jobState, lastRefreshLabel, startRefresh } from './jobs.js';
 import { blockNetworkIfOffline } from '../offline.js';
@@ -289,7 +288,7 @@ async function handlePost(
   try {
     // The book-import mapping form lists every account and category of the file.
     const form = await readBody(req, path === '/import/book/options' ? MAX_BOOK_FORM : MAX_BODY);
-    const cfg = configPost(db, path, form);
+    const cfg = path === '/new' ? entryPost(db, form) : path === '/category/create' ? categoryPost(db, form) : configPost(db, path, form);
     if (cfg) {
       if ('redirect' in cfg) return redirect(res, cfg.redirect);
       // A refused form comes back with what was typed in it (422), not as a redirect.
@@ -302,39 +301,6 @@ async function handlePost(
     if (path === '/quick') {
       const r = saveQuick(db, form);
       redirect(res, `/quick?${r.params.toString()}`);
-      return;
-    }
-    if (path === '/new') {
-      const cat = resolveCategory(db, form.get('categoryName'));
-      if (cat.error) {
-        redirect(res, `/new?error=${encodeURIComponent(cat.error)}`);
-        return;
-      }
-      const input: EntryInput = {
-        id: form.get('id') ? Number(form.get('id')) : null,
-        date: form.get('date') ?? '',
-        type: (form.get('type') ?? 'expense') as EntryInput['type'],
-        accountId: Number(form.get('accountId') ?? 0),
-        amount: form.get('amount') ?? '',
-        toAccountId: form.get('toAccountId') ? Number(form.get('toAccountId')) : null,
-        transferAmount: form.get('transferAmount') || null,
-        categoryId: cat.id,
-        payeeId: form.get('payeeId') ? Number(form.get('payeeId')) : null,
-        comment: form.get('comment'),
-        trade: form.get('tradeType')
-          ? {
-              tradeType: form.get('tradeType')!,
-              securityId: Number(form.get('securityId') ?? 0),
-              quantity: form.get('quantity'),
-              price: form.get('price'),
-              commission: form.get('commission'),
-              fundingAccountId: form.get('fundingAccountId') ? Number(form.get('fundingAccountId')) : null,
-            }
-          : null,
-      };
-      const r = addEntry(db, input);
-      // POST/redirect/GET: a refresh after saving must not record the entry twice.
-      redirect(res, r.ok ? `/new?saved=${input.accountId}` : `/new?error=${encodeURIComponent(r.error ?? t('未知錯誤'))}`);
       return;
     }
     if (path === '/account/save') {
@@ -373,9 +339,10 @@ async function handlePost(
         redirect(res, `${back}error=${encodeURIComponent(cat.error)}`);
         return;
       }
-      const n = Number(form.get('numberOfPayments'));
+      const left = (form.get('numberOfPayments') ?? '').trim();
       const r = saveBill(db, {
         id: form.get('id') ? Number(form.get('id')) : null,
+        rev: form.get('rev'),
         type,
         accountId: Number(form.get('accountId') ?? 0),
         amount: form.get('amount') ?? '',
@@ -388,33 +355,48 @@ async function handlePost(
         nextDate: form.get('nextDate') ?? '',
         frequency: form.get('frequency') ?? 'monthly',
         automatic: form.get('automatic') !== '0',
-        numberOfPayments: Number.isFinite(n) && n > 0 ? n : null,
+        // Blank has no end. Zero is a schedule that is over, and stays over when it is saved again.
+        numberOfPayments: left ? Number(left) : null,
         currency: form.get('currency'),
       });
       redirect(res, r.ok ? '/recurring?saved=1' : `${back}error=${encodeURIComponent(r.error ?? t('未知錯誤'))}`);
       return;
     }
     if (path === '/recurring/post') {
-      const r = postBill(db, Number(form.get('id') ?? 0), {
-        amount: form.get('amount'),
-        date: form.get('date'),
-        // Only present on a 定期定額 row. Blank means "post the bank debit alone",
-        // which is what this did before the buy leg existed.
-        quantity: form.get('quantity'),
-        price: form.get('price'),
-        commission: form.get('commission'),
-      });
-      redirect(res, r.ok ? '/recurring?saved=1#due' : `/recurring?error=${encodeURIComponent(r.error ?? '')}`);
+      const r = askingFundPrice(db, { seen: form.get('priceSeen') }, () =>
+        postBill(db, Number(form.get('id') ?? 0), {
+          // Which payment, and the schedule as the page showed it. A page from before it said so names none, and is refused.
+          period: form.get('period') ?? '',
+          rev: form.get('rev'),
+          replaces: form.has('replaces') ? Number(form.get('replaces')) || -1 : null,
+          amount: form.get('amount'),
+          transferAmount: form.get('transferAmount'),
+          date: form.get('date'),
+          // Only present on a 定期定額 row. All of them blank means "post the bank debit
+          // alone", which is what this did before the buy leg existed.
+          quantity: form.get('quantity'),
+          price: form.get('price'),
+          commission: form.get('commission'),
+        }),
+      );
+      if (!r.ok && (r.price || r.purchase)) {
+        const body = atOneMoment(db, () => recurringPage(db, new URLSearchParams(), { form, price: r.price, error: r.error }));
+        res.writeHead(422, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(page({ title: N_('週期收支'), path: '/recurring', body, asOf: lastRefreshLabel() }));
+        return;
+      }
+      // Back to the list of what is due, or to the top when it says there that the price was not compared.
+      redirect(res, r.ok ? `/recurring?saved=1${r.price && !r.price.quote ? `&bought=${r.id}` : '#due'}` : `/recurring?error=${encodeURIComponent(r.error ?? '')}`);
       return;
     }
     if (path === '/recurring/skip') {
-      const r = skipBill(db, Number(form.get('id') ?? 0));
+      const r = skipBill(db, Number(form.get('id') ?? 0), { period: form.get('period') ?? '', rev: form.get('rev') });
       redirect(res, r.ok ? '/recurring?saved=1#due' : `/recurring?error=${encodeURIComponent(r.error ?? '')}`);
       return;
     }
     if (path === '/recurring/unpost') {
-      const r = unpostBill(db, Number(form.get('id') ?? 0));
-      redirect(res, r.ok ? '/recurring?saved=1#due' : `/recurring?error=${encodeURIComponent(r.error ?? '')}`);
+      const r = unpostBill(db, Number(form.get('id') ?? 0), { key: form.get('key') ?? '', entriesOnly: form.get('entriesOnly') === '1' });
+      redirect(res, r.ok ? '/recurring?saved=1#due' : `/recurring?kept=${encodeURIComponent(r.error ?? '')}`);
       return;
     }
     if (path === '/recurring/delete') {
@@ -455,16 +437,6 @@ async function handlePost(
     if (path === '/cards/instalment/delete') {
       deleteInstalment(db, Number(form.get('id') ?? 0));
       redirect(res, `/cards/edit?id=${form.get('accountId')}`);
-      return;
-    }
-    if (path === '/category/create') {
-      const r = createCategory(db, form.get('fullName'));
-      redirect(
-        res,
-        r.ok
-          ? `/new?cat=${encodeURIComponent(r.fullName ?? '')}`
-          : `/new?catError=${encodeURIComponent(r.error ?? t('未知錯誤'))}#newcat`,
-      );
       return;
     }
     if (path === '/category/delete') {
@@ -762,7 +734,7 @@ async function handlePost(
       return;
     }
     if (path === '/delete') {
-      const r = deleteEntry(db, Number(form.get('id') ?? 0));
+      const r = deleteEntry(db, Number(form.get('id') ?? 0), { key: form.get('key') ?? '' });
       // Return to the list the row was deleted from. Without this, deleting from
       // 交易 or a 帳戶 page threw you onto /new and you lost your filters, your
       // sort and your scroll position -- which is why those two lists had no
@@ -1262,23 +1234,24 @@ export function start(port = Number(process.env.PORT ?? 4321)): void {
     const started = Date.now();
     let db: ReturnType<typeof open> | undefined;
     try {
-      db = open();
-      const body = route.render(db, url.searchParams);
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(
+      const ledger = (db = open());
+      // At one moment: a button in a row has to be about the entry that the row shows.
+      const html = atOneMoment(ledger, () =>
         page({
           title: route.title,
           path: url.pathname,
-          body,
+          body: route.render(ledger, url.searchParams),
           // Keeps the header box filled in on a results page, so refining a search
           // does not mean retyping it.
           q: url.pathname === '/search' ? (url.searchParams.get('q') ?? '') : '',
           asOf: lastRefreshLabel(),
           banner: jobBanner(),
           polling: jobState().running,
-          due: duePosts(db, { lookaheadDays: DUE_LOOKAHEAD_DAYS }).length,
+          due: duePosts(ledger, { lookaheadDays: DUE_LOOKAHEAD_DAYS }).length,
         }),
       );
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(html);
       logAccess(
         `${new Date().toISOString()} ${peer(req)} ${req.method} ${url.pathname}${url.search} ${Date.now() - started}ms`,
       );
