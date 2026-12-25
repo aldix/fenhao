@@ -16,6 +16,9 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { sleep } from './market.js';
 import { disabledReason, errorText, fetchInTime, requireSource, sourceEnabled } from './sources.js';
+import type { RunLog } from './runlog.js';
+import type { RefreshResult } from './refresh.js';
+import { structuredRisk } from './risk.js';
 import { baseCurrency } from './base-currency.js';
 import { ledgerCurrencies, refreshH10Fx } from './h10.js';
 import { t } from './i18n/index.js';
@@ -28,14 +31,27 @@ export interface Series {
 /** Before the earliest ledger this was built for; a little earlier gives the curve a clean run-up. */
 export const HISTORY_FROM = Date.UTC(2009, 0, 1) / 1000;
 
+/** Yahoo carries Taiwan's listings too, under .TW / .TWO. */
+const yahooSymbol = (s: { symbol: string; source: string }): string =>
+  s.source === 'twse' ? `${s.symbol}.TW` : s.source === 'tpex' ? `${s.symbol}.TWO` : s.symbol;
+
+/** Yahoo sends the history's closes as 32-bit floats: 95.42 arrives as 95.41999816894531. The shortest decimal that is the same one. */
+function fromFloat32(n: number): string {
+  for (let digits = 1; digits <= 9; digits++) {
+    const short = Number(n.toPrecision(digits));
+    if (Math.fround(short) === n) return String(short);
+  }
+  return String(n);
+}
+
 /**
- * Daily close series from Yahoo.
+ * Daily bars from Yahoo: one per session that is over, with null where it has no close for it.
  *
  * Explicit period1/period2 rather than `range=max`: with `range=max` Yahoo
  * silently downsamples to monthly (a few hundred points for three decades of 2330.TW), while
  * the same request bounded by epochs returns thousands of daily points.
  */
-export async function fetchYahooHistory(symbol: string, from = HISTORY_FROM): Promise<Series[]> {
+async function fetchYahooBars(symbol: string, from: number): Promise<Array<{ date: string; close: string | null }>> {
   const to = Math.floor(Date.now() / 1000);
   const url =
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}` +
@@ -47,7 +63,7 @@ export async function fetchYahooHistory(symbol: string, from = HISTORY_FROM): Pr
     chart?: {
       result?: Array<{
         timestamp?: number[];
-        meta?: { gmtoffset?: number };
+        meta?: { gmtoffset?: number; currentTradingPeriod?: { regular?: { start: number; end: number } } };
         indicators?: { quote?: Array<{ close?: Array<number | null> }> };
       }>;
     };
@@ -56,13 +72,73 @@ export async function fetchYahooHistory(symbol: string, from = HISTORY_FROM): Pr
   const ts = r?.timestamp ?? [];
   const close = r?.indicators?.quote?.[0]?.close ?? [];
   const offset = Number(r?.meta?.gmtoffset ?? 0);
-  const out: Series[] = [];
-  for (let i = 0; i < ts.length; i++) {
+  // The bar of a session still open holds the latest price.
+  const session = r?.meta?.currentTradingPeriod?.regular;
+  const over = session && to < session.end ? session.start : Infinity;
+  return ts.flatMap((at, i) => {
     const c = close[i];
-    if (c === null || c === undefined || !Number.isFinite(c) || c <= 0) continue;
-    out.push({ date: new Date((ts[i]! + offset) * 1000).toISOString().slice(0, 10), close: String(c) });
+    return at < over ? [{ date: new Date((at + offset) * 1000).toISOString().slice(0, 10), close: Number.isFinite(c) && c! > 0 ? fromFloat32(c!) : null }] : [];
+  });
+}
+
+/** Daily close series from Yahoo. */
+export async function fetchYahooHistory(symbol: string, from = HISTORY_FROM): Promise<Series[]> {
+  return (await fetchYahooBars(symbol, from)).filter((b): b is Series => b.close !== null);
+}
+
+/**
+ * The closes without which it cannot be told whether an underlying of a note in
+ * force has locked (missingCloses in structured.ts). A refresh stores the newest
+ * price only, so a day nobody ran one is a gap, and so is a day whose only refresh
+ * found the market open. One request per underlying that has gaps, and only those
+ * days are written. A day the answer goes past without a session was a holiday:
+ * the log keeps it, and it does not count as missing again.
+ */
+export async function fillUnderlyingCloses(db: DB, log: RunLog): Promise<RefreshResult['failed']> {
+  const failed: RefreshResult['failed'] = [];
+  if (!sourceEnabled('yahoo')) return failed;
+  const missing = new Map<number, Set<string>>();
+  for (const u of structuredRisk(db).notes.flatMap((n) => n.underlyings))
+    // With no close after them, the last of those days may not be over yet where it trades.
+    if (u.securityId !== null && u.observedTo && u.missingCloses.length)
+      missing.set(u.securityId, new Set([...(missing.get(u.securityId) ?? []), ...u.missingCloses]));
+  const quoted = db.prepare(
+    `SELECT name, quote_symbol AS symbol, quote_source AS source FROM securities
+      WHERE id = ? AND auto_quote = 1 AND quote_source IN ('yahoo', 'twse', 'tpex')`,
+  );
+  const put = db.prepare(
+    `INSERT INTO security_prices (security_id, date, price, source) VALUES (?, ?, ?, 'yahoo-history')
+     ON CONFLICT(security_id, date) DO UPDATE SET price = excluded.price, source = excluded.source, note = NULL`,
+  );
+  for (const [id, gaps] of missing) {
+    const s = quoted.get(id) as { name: string; symbol: string; source: string } | undefined;
+    if (!s) continue;
+    const days = [...gaps].sort();
+    const subject = `closes:${id}`;
+    // Asked for minutes ago, from this day or an earlier one: what is missing still, Yahoo does not have.
+    const then = JSON.parse(log.recent('yahoo', subject)?.detail ?? '[]') as string[];
+    if (then[0] === s.symbol && then[1]! <= days[0]!) {
+      log.reuse();
+      continue;
+    }
+    const symbol = yahooSymbol(s);
+    try {
+      // From a few sessions before: what lies outside the answer is not known to be a holiday.
+      const bars = await fetchYahooBars(symbol, Date.parse(days[0]!) / 1000 - 10 * 86400);
+      const closes = new Map(bars.map((b) => [b.date, b.close]));
+      const holidays = days.filter((d) => !closes.has(d) && bars.length && bars[0]!.date < d && d < bars.at(-1)!.date);
+      db.transaction(() => {
+        for (const d of days) if (closes.get(d)) put.run(id, d, closes.get(d));
+        log.ok('yahoo', subject, JSON.stringify([s.symbol, days[0], ...holidays]));
+      })();
+    } catch (e) {
+      const error = errorText(e);
+      failed.push({ name: t('{name} 缺的收盤價', { name: s.name }), source: 'yahoo', symbol, error });
+      log.fail('yahoo', subject, error);
+    }
+    await sleep(900);
   }
-  return out;
+  return failed;
 }
 
 export interface BackfillResult {
@@ -174,7 +250,7 @@ export async function backfillPrices(db: DB, verbose = false): Promise<BackfillR
     // FT has no machine-readable history; those securities keep whatever
     // AceMoney recorded.
     if (s.source === 'ft') continue;
-    const symbol = s.source === 'twse' ? `${s.symbol}.TW` : s.source === 'tpex' ? `${s.symbol}.TWO` : s.symbol;
+    const symbol = yahooSymbol(s);
     try {
       const series = await fetchYahooHistory(symbol);
       let n = 0;
@@ -207,8 +283,7 @@ export async function backfillSecurity(db: DB, securityId: number): Promise<numb
     .prepare('SELECT quote_symbol AS symbol, quote_source AS source FROM securities WHERE id = ?')
     .get(securityId) as { symbol: string | null; source: string } | undefined;
   if (!s?.symbol || s.source === 'ft' || s.source === 'manual' || !sourceEnabled('yahoo')) return 0;
-  const symbol = s.source === 'twse' ? `${s.symbol}.TW` : s.source === 'tpex' ? `${s.symbol}.TWO` : s.symbol;
-  const series = await fetchYahooHistory(symbol);
+  const series = await fetchYahooHistory(yahooSymbol({ symbol: s.symbol, source: s.source }));
   const put = db.prepare(
     `INSERT INTO security_prices (security_id, date, price, source) VALUES (?, ?, ?, 'yahoo-history')
      ON CONFLICT(security_id, date) DO NOTHING`,

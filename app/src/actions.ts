@@ -17,8 +17,8 @@
 import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { cashBalances, fxTable } from './networth.js';
-import { cardInstalments, cardStatuses, dueOccurrence } from './cards.js';
-import { DUE_LOOKAHEAD_DAYS, duePosts, occurrences, type DuePost } from './recurring.js';
+import { cardStatuses } from './cards.js';
+import { DUE_LOOKAHEAD_DAYS, duePosts, type DuePost } from './recurring.js';
 import { dividendCalendar, type CalendarRow } from './dividends.js';
 import { dueCoupons, type DueCoupon } from './coupons.js';
 import { upcomingFlows } from './web/pages3.js';
@@ -89,12 +89,11 @@ export function shortfalls(db: DB, days = 30): Shortfall[] {
   // Scheduled bills are not the whole story either. A payment already written
   // into the ledger with a future date is at least as certain as a bill -- more
   // so, it has an amount the user typed. Both belong on the same timeline.
-  const scheduled = upcomingFlows(db, days + 15).map((f) => ({
-    accountId: f.accountId,
-    date: f.date,
-    amount: f.amount,
-    label: f.label,
-  }));
+  // Not a card's debit that is only estimated, where the card's own terms say who
+  // pays it: that one comes from there (cardAutopayForecast).
+  const scheduled: Flow[] = upcomingFlows(db, days + 15).flatMap((f) =>
+    f.amount === null || f.estimate === 'terms' ? [] : [{ accountId: f.accountId, date: f.date, amount: f.amount, label: f.label }],
+  );
   const entered = (
     db
       .prepare(
@@ -243,23 +242,9 @@ type Flow = { accountId: number; date: string; amount: D.Dec; label: string };
  * page shows were never read, and a bank account could be debited past zero
  * with nothing said the day before.
  *
- * One debit, on the next due day, for what is still owed for it:
- *
- *   - Owed as of today. The card page's balance runs to the last row, so a
- *     payment or purchase entered with a later date would already be in it.
- *   - With a closing day, the cycle is the one this due date settles (the last
- *     closing date before it). Once that date has passed the evidence is the
- *     statement: the balance at the closing, less what has been paid into the
- *     card since. Before it, or with no closing day, it is an estimate --
- *     everything owed today -- and the label says so. Instalment periods after
- *     this due month come off, for plans bought by the date the balance is taken.
- *   - A payment already made only lowers what is owed. A date says nothing about
- *     settlement: a token payment leaves the rest due, a full one leaves nothing,
- *     and the previous debit landing a day late is just a payment.
- *   - What is already on the timeline for this occurrence comes off: payments
- *     into the card entered after today and 週期收支 occurrences into it, up to a
- *     week past the due day (banks debit on the next business day). Anything
- *     later belongs to a later occurrence and cancels nothing here.
+ * One debit, on the next due day, for what the card page says is still owed for
+ * it (nextDebit in cards.ts), less what 週期收支 with an amount pay by then:
+ * those are on the timeline already.
  *
  * A card in another currency is converted like a bill in upcomingFlows. With no
  * rate the debit is not placed at the wrong size: it is returned as a gap, and
@@ -274,95 +259,34 @@ function cardAutopayForecast(db: DB, today: string, horizon: string): { flows: F
     ),
   );
   const fx = fxTable(db);
-  const addDays = (iso: string, n: number): string => new Date(Date.parse(iso) + n * 86400_000).toISOString().slice(0, 10);
-  const balanceOn = db.prepare(
-    `SELECT a.initial_balance
-            + COALESCE((SELECT SUM(CASE WHEN t.type = 'transfer' THEN -t.amount ELSE t.amount END) FROM transactions t
-                         WHERE t.account_id = a.id AND t.bill_id IS NULL AND t.date <= ?), 0)
-            + COALESCE((SELECT SUM(t.transfer_amount) FROM transactions t
-                         WHERE t.to_account_id = a.id AND t.bill_id IS NULL AND t.date <= ?), 0) AS minor
-       FROM accounts a WHERE a.id = ?`,
-  );
-  const paidIn = db.prepare(
-    `SELECT COALESCE(SUM(transfer_amount), 0) AS minor FROM transactions
-      WHERE to_account_id = ? AND bill_id IS NULL AND type = 'transfer' AND date > ? AND date <= ?`,
-  );
-  const billsIn = db.prepare(
-    `SELECT b.next_date, b.frequency, b.number_of_payments, COALESCE(t.transfer_amount, t.amount) AS minor
-       FROM bills b JOIN transactions t ON t.bill_id = b.id
-      WHERE t.to_account_id = ? AND t.type = 'transfer'`,
-  );
-  const owedOn = (card: number, date: string): D.Dec =>
-    -D.fromMinor((balanceOn.get(date, date, card) as { minor: number }).minor);
   for (const c of cardStatuses(db, { today, all: true })) {
-    if (!c.autopay || c.payFromId === null || !c.dueDay) continue;
-    // The nominal due date names the cycle (closing date, instalment month); the
-    // shifted one is when the bank actually debits. Not c.nextDue: that starts in
-    // today's month and skips a month-end occurrence debited early next month.
-    const { nominal, debit } = dueOccurrence(c.dueDay, today);
-    if (debit > horizon) continue;
+    if (!c.autopay || c.payFromId === null || c.nextDue === null || c.nextPayment === null || c.nextDue > horizon) continue;
     const payer = payers.get(c.payFromId);
     if (!payer) continue;
-    // The cycle this due date settles closes on the last closing date before it.
-    // Until that date has passed the statement does not exist yet, and what is
-    // owed today is the estimate; afterwards it is the balance at the closing,
-    // less what has been paid in since.
-    const closing = c.closingDay ? closingBefore(c.closingDay, nominal) : null;
-    const closed = closing !== null && closing <= today;
-    const basis = closed ? closing : today;
-    const owed = closed
-      ? owedOn(c.accountId, closing) - D.fromMinor((paidIn.get(c.accountId, closing, today) as { minor: number }).minor)
-      : owedOn(c.accountId, today);
-    // A plan's purchase sits in that balance at its whole amount once it is
-    // bought by the basis date, but only periods up to this due month are billed
-    // now. Periods after it come off -- for those purchases only: a plan bought
-    // after the closing was never in the balance, and taking its principal off
-    // would cancel unrelated debt.
-    const later = cardInstalments(db, c.accountId, today)
-      .filter((plan) => plan.purchaseDate <= basis)
-      .reduce((sum, plan) => sum + D.sum(plan.schedule.filter((x) => x.dueDate.slice(0, 7) > nominal.slice(0, 7)).map((x) => x.amount)), D.ZERO);
-    let due = owed - later;
-    const coverEnd = addDays(debit, 7);
-    due -= D.fromMinor((paidIn.get(c.accountId, today, coverEnd) as { minor: number }).minor);
-    for (const b of billsIn.all(c.accountId) as Array<{ next_date: string; frequency: string; number_of_payments: number | null; minor: number }>) {
-      if (b.number_of_payments !== null && b.number_of_payments <= 0) continue;
-      due -= D.fromMinor(b.minor) * BigInt(occurrences(b.next_date, b.frequency, today, coverEnd, 400, b.number_of_payments).length);
-    }
+    const due = c.nextPayment - c.planned;
     if (due <= D.ZERO) continue;
-    const days = Math.round((Date.parse(debit) - Date.parse(today)) / 86400_000);
     let amount = due;
     if (c.currency !== payer.currency) {
       const from = fx.get(c.currency);
       const to = fx.get(payer.currency);
       if (!from || !to) {
-        gaps.push({ accountId: payer.id, account: payer.name, currency: payer.currency, card: c.name, cardCurrency: c.currency, date: debit, amount: due, days });
+        gaps.push({ accountId: payer.id, account: payer.name, currency: payer.currency, card: c.name, cardCurrency: c.currency, date: c.nextDue, amount: due, days: c.daysToDue! });
         continue;
       }
       amount = D.div(D.mul(due, from), to);
     }
     flows.push({
       accountId: c.payFromId,
-      date: debit,
+      date: c.nextDue,
       amount: -amount,
-      label: closed
-        ? t('{card} 自動扣繳（{date} 結帳的欠款）', { card: c.name, date: closing })
-        : closing
-          ? t('{card} 自動扣繳（估計：{date} 結帳前的帳上欠款）', { card: c.name, date: closing })
-          : t('{card} 自動扣繳（估計：帳上欠款，沒有結帳日）', { card: c.name }),
+      label: !c.nextClosing
+        ? t('{card} 自動扣繳（估計：帳上欠款，沒有結帳日）', { card: c.name })
+        : c.nextClosing <= today
+          ? t('{card} 自動扣繳（{date} 結帳的欠款）', { card: c.name, date: c.nextClosing })
+          : t('{card} 自動扣繳（估計：{date} 結帳前的帳上欠款）', { card: c.name, date: c.nextClosing }),
     });
   }
   return { flows, gaps };
-}
-
-/** The latest date before `due` whose day of month is `day` (clamped to the month's length). */
-function closingBefore(day: number, due: string): string {
-  const [y, m] = due.split('-').map(Number) as [number, number];
-  const on = (yy: number, mm: number) => {
-    const last = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
-    return `${yy}-${String(mm).padStart(2, '0')}-${String(Math.min(day, last)).padStart(2, '0')}`;
-  };
-  const here = on(y, m);
-  return here < due ? here : on(m === 1 ? y - 1 : y, m === 1 ? 12 : m - 1);
 }
 
 /** Card debits within `days` that could not be converted into the paying account's currency. */

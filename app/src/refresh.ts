@@ -8,6 +8,7 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { open, openLegacy, setMeta } from './db.js';
 import { refreshBondPrices } from './bonds.js';
+import { fillUnderlyingCloses } from './history.js';
 import { fetchFt, fetchFx, fetchYahoo, sleep } from './market.js';
 import { refreshDividendsAll } from './dividends.js';
 import { fxTable, netWorthFrom } from './networth.js';
@@ -176,9 +177,10 @@ export async function refresh(opts: { verbose?: boolean; all?: boolean; force?: 
     });
   }
 
+  // The note tells a price from an open session from that day's close (underlyings in structured.ts).
   const putPrice = db.prepare(
-    `INSERT INTO security_prices (security_id, date, price, source) VALUES (?, ?, ?, ?)
-     ON CONFLICT(security_id, date) DO UPDATE SET price = excluded.price, source = excluded.source, note = NULL`,
+    `INSERT INTO security_prices (security_id, date, price, source, note) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(security_id, date) DO UPDATE SET price = excluded.price, source = excluded.source, note = excluded.note`,
   );
   // Strictly earlier than the incoming date: refreshing twice in one day
   // overwrites the same row, and comparing a close against itself reads as
@@ -329,7 +331,7 @@ export async function refresh(opts: { verbose?: boolean; all?: boolean; force?: 
           } catch (e) {
             // The board's own close is still worth having, under its own date. The
             // newer one is missing all the same, and the next refresh has to ask again.
-            if (close) putPrice.run(s.id, close.date, close.price, s.source);
+            if (close) putPrice.run(s.id, close.date, close.price, s.source, null);
             throw e;
           } finally {
             await sleep(900);
@@ -365,7 +367,7 @@ export async function refresh(opts: { verbose?: boolean; all?: boolean; force?: 
         await sleep(900);
       }
       const was = prevPrice.get(s.id, date) as { price: string } | undefined;
-      putPrice.run(s.id, date, price, s.source);
+      putPrice.run(s.id, date, price, s.source, intraday ? INTRADAY : null);
       // A board price older than the session it should be from is not settled: ask again.
       const settled = !tw || (noTrade ? quietSettled : !expected || date >= expected);
       log.ok(s.source, subject, intraday ? INTRADAY : settled ? wrote({ date, price }) : null);
@@ -385,6 +387,8 @@ export async function refresh(opts: { verbose?: boolean; all?: boolean; force?: 
       if (opts.verbose) console.log(`  ✗ ${s.name.slice(0, 26).padEnd(28)} ${s.symbol.padEnd(16)} ${msg}`);
     }
   }
+  // After the last closes: what is missing before them now stays missing.
+  failed.push(...(await fillUnderlyingCloses(db, log)));
 
   // Every currency that carries value, not just the ones on securities: the
   // a bond denominated in a currency no security uses can sit on a plain cash

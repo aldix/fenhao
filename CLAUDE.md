@@ -99,6 +99,7 @@ instance and is never committed.
   its id went to another one, twice, without the key that says what was shown; and with the id
   going to another entry before any one query of the page),
   today's date in a time zone where it is not the UTC one (`scripts/check-today.ts`),
+  the list behind 看全部 against what the search counted (`scripts/check-search.ts`),
   the price of a fund buy entered by hand against the fund's own quote
   (`scripts/check-fund-price.ts`: asked before a row is written, confirmed for those figures and
   once, on the form, a posting and the agent tools),

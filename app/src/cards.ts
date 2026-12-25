@@ -20,6 +20,7 @@
 import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { t } from './i18n/index.js';
+import { occurrences, scheduleDay } from './recurring.js';
 import { ledgerToday } from './today.js';
 
 export interface CardTerms {
@@ -59,6 +60,8 @@ export interface CardStatus extends CardTerms {
   outstanding: D.Dec;
   /** Next debit date: the due occurrence still to come (dueOccurrence), weekend-shifted forward. */
   nextDue: string | null;
+  /** The last day a payment is still one for that debit (nextDebit). */
+  payUntil: string | null;
   daysToDue: number | null;
   /** A payment already recorded on or after today -- typically entered when the statement arrives. */
   scheduled: { date: string; amount: D.Dec; from: string } | null;
@@ -67,11 +70,12 @@ export interface CardStatus extends CardTerms {
   instalments: Instalment[];
   /** Instalment principal not yet billed -- part of `outstanding` but not due next. */
   instalmentOutstanding: D.Dec;
-  /**
-   * What the next debit should be: this period's instalments plus whatever of
-   * the balance is not tied up in a plan. Null when the due day is unknown.
-   */
+  /** What is still to be paid at the next debit (nextDebit). Null when the due day is unknown. */
   nextPayment: D.Dec | null;
+  /** The closing date of the statement that debit settles. Null without a closing day; still ahead, nextPayment goes by what is owed today. */
+  nextClosing: string | null;
+  /** What 週期收支 with an amount of their own pay into the card for that debit. */
+  planned: D.Dec;
 }
 
 function addMonthsIso(iso: string, n: number): string {
@@ -221,6 +225,82 @@ export function dueOccurrence(day: number, today: string): { nominal: string; de
     if (debit >= today) return { nominal, debit };
   }
   throw new Error(`no due occurrence for day ${day} after ${today}`);
+}
+
+/** The latest date before `due` whose day of month is `day` (clamped to the month's length). */
+function closingBefore(day: number, due: string): string {
+  const [y, m] = due.split('-').map(Number) as [number, number];
+  const here = onDay(y, m, day);
+  return here < due ? here : onDay(m === 1 ? y - 1 : y, m === 1 ? 12 : m - 1, day);
+}
+
+interface NextDebit {
+  date: string;
+  /** A week past it: a payment up to here is one for this debit (banks debit on the next business day), a later one is for the next. */
+  until: string;
+  closing: string | null;
+  amount: D.Dec;
+  planned: D.Dec;
+}
+
+/**
+ * A card's next debit: when, and what is still owed for it. One figure for
+ * 信用卡, the planned payments on 帳戶 and the shortfall reminder.
+ *
+ *   - Owed as of today. The balance of the account runs to the last row, so a
+ *     payment or purchase entered with a later date would already be in it.
+ *   - With a closing day, the cycle is the one this due date settles (the last
+ *     closing date before it). Once that date has passed the evidence is the
+ *     statement: the balance at the closing, less what has been paid into the
+ *     card since. Before it, or with no closing day, it is an estimate:
+ *     everything owed today. Instalment periods after this due month come off,
+ *     for plans bought by the date the balance is taken.
+ *   - A payment already made only lowers what is owed. A date says nothing about
+ *     settlement: a token payment leaves the rest due, a full one leaves nothing,
+ *     and the previous debit landing a day late is just a payment.
+ *   - Payments entered after today come off too, up to `until`. 週期收支 that pay
+ *     into the card by then are `planned`; one without an amount adds nothing.
+ */
+function nextDebit(db: DB, card: { id: number; dueDay: number; closingDay: number | null }, plans: Instalment[], today: string): NextDebit {
+  // The nominal due date names the cycle (closing date, instalment month); the
+  // shifted one is when the bank actually debits.
+  const { nominal, debit } = dueOccurrence(card.dueDay, today);
+  const until = addDays(debit, 7);
+  const closing = card.closingDay ? closingBefore(card.closingDay, nominal) : null;
+  const basis = closing !== null && closing <= today ? closing : today;
+  const { minor } = db
+    .prepare(
+      `SELECT -a.initial_balance
+              - COALESCE((SELECT SUM(CASE WHEN type = 'transfer' THEN -amount ELSE amount END) FROM transactions
+                           WHERE account_id = a.id AND bill_id IS NULL AND date <= @basis), 0)
+              - COALESCE((SELECT SUM(transfer_amount) FROM transactions
+                           WHERE to_account_id = a.id AND bill_id IS NULL AND date <= @basis), 0)
+              - COALESCE((SELECT SUM(transfer_amount) FROM transactions
+                           WHERE to_account_id = a.id AND bill_id IS NULL AND type = 'transfer' AND date > @basis AND date <= @until), 0) AS minor
+         FROM accounts a WHERE a.id = @card`,
+    )
+    .get({ card: card.id, basis, until }) as { minor: number };
+  // A plan's purchase sits in that balance at its whole amount once it is
+  // bought by the basis date, but only periods up to this due month are billed
+  // now. Periods after it come off -- for those purchases only: a plan bought
+  // after the closing was never in the balance, and taking its principal off
+  // would cancel unrelated debt.
+  const later = D.sum(
+    plans
+      .filter((p) => p.purchaseDate <= basis)
+      .flatMap((p) => p.schedule.filter((x) => x.dueDate.slice(0, 7) > nominal.slice(0, 7)).map((x) => x.amount)),
+  );
+  const bills = db
+    .prepare(
+      `SELECT b.next_date AS next, b.frequency, b.number_of_payments AS n, t.date AS typed, COALESCE(t.transfer_amount, t.amount) AS minor
+         FROM bills b JOIN transactions t ON t.bill_id = b.id
+        WHERE t.to_account_id = ? AND t.type = 'transfer'`,
+    )
+    .all(card.id) as Array<{ next: string; frequency: string; n: number | null; typed: string; minor: number }>;
+  const planned = D.sum(
+    bills.map((b) => D.fromMinor(b.minor) * BigInt(occurrences(b.next, b.frequency, today, until, b.n, scheduleDay(b.next, b.typed)).length)),
+  );
+  return { date: debit, until, closing, amount: D.fromMinor(minor) - later, planned };
 }
 
 /** The next occurrence of `day`, business-day shifted, strictly after `today`. */
@@ -417,24 +497,8 @@ export function cardStatuses(db: DB, opts: { today?: string; all?: boolean } = {
     .filter((r) => opts.all || (r.lastActivity !== null && r.lastActivity >= cutoff))
     .map((r) => {
       const balance = D.fromMinor(r.initial_balance + r.out_minor + r.in_minor);
-      // The same occurrence the shortfall reminder uses: the debit date is the
-      // shifted one, the nominal date names the cycle whose instalments are due.
-      // A month-end due day on a weekend is debited early the next month and is
-      // still that month's occurrence until then.
-      const occurrence = r.due_day ? dueOccurrence(r.due_day, today) : null;
-      const nextDue = occurrence?.debit ?? null;
       const plans = allPlans.filter((p) => p.accountId === r.id);
-      const instalmentOutstanding = plans.reduce((s, p) => s + p.outstanding, D.ZERO);
-      // This period's instalments plus the part of the balance no plan covers.
-      // Both halves matter: one card can be all plan, another all non-plan.
-      const outstanding = -balance;
-      const dueThisPeriod = occurrence
-        ? plans.reduce(
-            (s, p) =>
-              s + p.schedule.filter((x) => !x.billed && x.dueDate.slice(0, 7) <= occurrence.nominal.slice(0, 7)).reduce((a, x) => a + x.amount, D.ZERO),
-            D.ZERO,
-          )
-        : D.ZERO;
+      const next = r.due_day ? nextDebit(db, { id: r.id, dueDay: r.due_day, closingDay: r.closing_day }, plans, today) : null;
       const sch = scheduledStmt.get(r.id, today) as { date: string; minor: number; fromName: string } | undefined;
       return {
         accountId: r.id,
@@ -450,12 +514,15 @@ export function cardStatuses(db: DB, opts: { today?: string; all?: boolean } = {
         note: r.note,
         // Owed is stored negative; report it the way a statement does, so a
         // negative outstanding means the card is in credit.
-        outstanding,
+        outstanding: -balance,
         instalments: plans,
-        instalmentOutstanding,
-        nextPayment: nextDue ? dueThisPeriod + (outstanding - instalmentOutstanding) : null,
-        nextDue,
-        daysToDue: nextDue ? Math.round((Date.parse(nextDue) - Date.parse(today)) / 86400_000) : null,
+        instalmentOutstanding: D.sum(plans.map((p) => p.outstanding)),
+        nextPayment: next?.amount ?? null,
+        nextClosing: next?.closing ?? null,
+        planned: next?.planned ?? D.ZERO,
+        nextDue: next?.date ?? null,
+        payUntil: next?.until ?? null,
+        daysToDue: next ? Math.round((Date.parse(next.date) - Date.parse(today)) / 86400_000) : null,
         scheduled: sch
           ? { date: sch.date, amount: D.fromMinor(sch.minor), from: sch.fromName }
           : null,

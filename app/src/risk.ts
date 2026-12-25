@@ -144,7 +144,7 @@ export function structuredRisk(db: DB, shocks = [0, -0.1, -0.2, -0.3, -0.4]): St
       rangeAccruals.push({ product: p, principal, rate, principalBase: rate ? D.mul(principal, rate) : null, nextCoupon: nextCouponDate(p, today) });
       continue;
     }
-    const us = underlyings(db, p, p.observation_start ?? p.issue_date ?? '2100-01-01');
+    const us = underlyings(db, p);
     const priced = us.filter((u) => u.ratio !== null);
     const worst = priced.length ? priced.reduce((a, b) => (b.ratio! < a.ratio! ? b : a)) : null;
     const conv = p.conversion_level ? D.parse(p.conversion_level) : null;

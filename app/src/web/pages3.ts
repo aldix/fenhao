@@ -18,7 +18,8 @@ import { QUOTE_SOURCES, SECURITY_CLASSES, accountPrefixes } from '../securities.
 import { accountAssertionsCard } from './health-page.js';
 import { ENV_VAR, feedFor, sourceEnabled } from '../sources.js';
 import { allLoans, outstanding } from '../loans.js';
-import { occurrences, ownUid, undoPlan } from '../recurring.js';
+import { cardStatuses, type CardStatus } from '../cards.js';
+import { occurrences, ownUid, scheduleDay, undoPlan } from '../recurring.js';
 import {
   APP_CATEGORY_BASE,
   TRADE_ACCOUNT_CLASSES,
@@ -46,7 +47,7 @@ import { atOneMoment } from '../memo.js';
 import { baseCurrency } from '../base-currency.js';
 import { propertyValues, valuations } from '../property.js';
 import { accrual, accrualCoupon } from '../rates.js';
-import { allStructured, periodCoupon, underlyings } from '../structured.js';
+import { allStructured, lockText, periodCoupon, underlyings } from '../structured.js';
 import { nextCouponDate } from '../risk.js';
 import { holdingDetails, positionDistributions, positionPerformance } from '../performance.js';
 import { compact, esc, legend, lineChart } from './charts.js';
@@ -119,7 +120,14 @@ export interface ScheduledFlow {
   date: string;
   billId: number;
   accountId: number;
-  amount: D.Dec;
+  /** Null: the schedule has none, and nothing says what it will be. */
+  amount: D.Dec | null;
+  /**
+   * The schedule has no amount and pays a card: this is what the card will still
+   * need for its next debit (cards.ts). `terms` when the card itself says which
+   * account pays that, so that the shortfall reminder has it from there.
+   */
+  estimate: 'terms' | 'schedule' | null;
   label: string;
   automatic: boolean;
 }
@@ -136,10 +144,20 @@ export function upcomingFlows(db: DB, days = 45): ScheduledFlow[] {
   const today = ledgerToday();
   const horizon = new Date(Date.parse(today) + days * 86400_000).toISOString().slice(0, 10);
   const out: ScheduledFlow[] = [];
+  let cards: Map<number, CardStatus> | null = null;
+  /** What a schedule without an amount pays, if anything says: a card's next debit, once -- a second schedule would count it again. */
+  const debitOf = (account: number | null, currency: string, date: string): Pick<ScheduledFlow, 'amount' | 'estimate'> => {
+    cards ??= new Map(cardStatuses(db, { today, all: true }).map((c) => [c.accountId, c]));
+    const c = account === null ? undefined : cards.get(account);
+    if (!c || c.nextPayment === null || c.currency !== currency || date > c.payUntil!) return { amount: null, estimate: null };
+    cards.delete(c.accountId);
+    const left = c.nextPayment - c.planned;
+    return { amount: left > 0n ? left : D.ZERO, estimate: c.autopay && c.payFromId !== null ? 'terms' : 'schedule' };
+  };
   for (const b of db
     .prepare(
       `SELECT b.id, b.next_date, b.frequency, b.automatic, b.number_of_payments,
-              t.type, t.amount, t.transfer_amount, t.account_id, t.to_account_id,
+              t.date AS typed, t.type, t.amount, t.transfer_amount, t.account_id, t.to_account_id,
               a.name AS account, a.currency AS accountCurrency, b.currency AS billCurrency,
               ta.name AS toAccount, c.full_name AS category
          FROM bills b
@@ -154,6 +172,7 @@ export function upcomingFlows(db: DB, days = 45): ScheduledFlow[] {
     next_date: string;
     frequency: string;
     automatic: number;
+    typed: string;
     type: string;
     amount: number;
     transfer_amount: number | null;
@@ -183,38 +202,18 @@ export function upcomingFlows(db: DB, days = 45): ScheduledFlow[] {
     // shortfall warnings are built on this walk.
     if (b.number_of_payments !== null && b.number_of_payments <= 0) continue;
     for (const date of occurrences(
-      b.next_date, b.frequency, today, horizon, 400, b.number_of_payments,
+      b.next_date, b.frequency, today, horizon, b.number_of_payments, scheduleDay(b.next_date, b.typed),
     )) {
       const label = b.toAccount ?? b.category ?? t('（未分類）');
+      const blank = b.amount || b.transfer_amount ? { amount: null, estimate: null } : debitOf(b.to_account_id, b.accountCurrency, date);
+      const push = (accountId: number, minor: number, label: string, leaves = false) => {
+        const { amount, estimate } = minor ? { amount: scale(D.fromMinor(minor)), estimate: null } : blank;
+        out.push({ date, billId: b.id, accountId, amount: amount !== null && leaves ? -amount : amount, estimate, label, automatic: !!b.automatic });
+      };
       if (b.type === 'transfer') {
-        out.push({
-          date,
-          billId: b.id,
-          accountId: b.account_id,
-          amount: -scale(D.fromMinor(b.amount)),
-          label: t('轉出至 {label}', { label }),
-          automatic: !!b.automatic,
-        });
-        if (b.to_account_id !== null) {
-          out.push({
-            date,
-            billId: b.id,
-            accountId: b.to_account_id,
-            amount: scale(D.fromMinor(b.transfer_amount ?? b.amount)),
-            label: t('由 {account} 轉入', { account: b.account }),
-            automatic: !!b.automatic,
-          });
-        }
-      } else {
-        out.push({
-          date,
-          billId: b.id,
-          accountId: b.account_id,
-          amount: scale(D.fromMinor(b.amount)),
-          label,
-          automatic: !!b.automatic,
-        });
-      }
+        push(b.account_id, b.amount, t('轉出至 {label}', { label }), true);
+        if (b.to_account_id !== null) push(b.to_account_id, b.transfer_amount ?? b.amount, t('由 {account} 轉入', { account: b.account }));
+      } else push(b.account_id, b.amount, label);
     }
   }
   return out.sort((a, b) => (a.date < b.date ? -1 : 1));
@@ -534,7 +533,7 @@ export function accountsPage(db: DB, q: URLSearchParams): string {
   // 30-day projection per account, for the "top up before it bounces" warning.
   const soon = new Map<number, D.Dec>();
   for (const f of flows) {
-    if (f.date > in30) continue;
+    if (f.date > in30 || f.amount === null) continue;
     soon.set(f.accountId, (soon.get(f.accountId) ?? D.ZERO) + f.amount);
   }
 
@@ -757,7 +756,9 @@ ${card(
           esc(f.date),
           accName.get(f.accountId) ? `<a href="/account?id=${f.accountId}">${esc(accName.get(f.accountId)!)}</a>` : '—',
           esc(f.label),
-          `<span class="${signClass(f.amount)}">${money(f.amount)}</span>`,
+          f.amount === null
+            ? `<span class="dim">${t('待填')}</span>`
+            : `<span class="${signClass(f.amount)}">${f.estimate ? t('約 {amount}', { amount: money(f.amount) }) : money(f.amount)}</span>`,
           f.automatic ? `<span class="pill">${t('自動')}</span>` : '',
         ]),
         ['', '', '', 'r', ''],
@@ -1610,11 +1611,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
           })() +
           (() => {
             if (sp.kind !== 'fcn' || !sp.knockout_level) return '';
-            // The observation window opens at the end of the first coupon period,
-            // and that differs per note: one note's may be in August, another's in
-            // September. Hardcoding one made the second inherit the first's and report 已鎖定 a month
-            // before its first observation day even exists.
-            const us = underlyings(db, sp, sp.observation_start ?? sp.issue_date ?? '2100-01-01');
+            const us = underlyings(db, sp);
             if (!us.length) return '';
             const p2 = (d: D.Dec | null) => (d === null ? '—' : (Number(D.toString(d, 6)) * 100).toFixed(1) + '%');
             const allLocked = us.every((u) => u.locked);
@@ -1638,11 +1635,9 @@ export function accountPage(db: DB, q: URLSearchParams): string {
                     : u.toKo <= 0n
                       ? `<span class="pos">${t('已在門檻上')}</span>`
                       : `<span class="neg">${t('還需 +{pct}', { pct: p2(u.toKo) })}</span>`,
-                  u.locked
-                    ? `<span class="pos">${t('已鎖定 {date}', { date: esc(u.lockedOn ?? '') })}</span>`
-                    : started
-                      ? `<span class="dim">${t('未鎖定')}</span>`
-                      : `<span class="dim">${t('尚未開始觀察')}</span>`,
+                  started
+                    ? `<span class="nb ${u.locked ? 'pos' : u.locked === null ? 'warnish' : 'dim'}">${esc(lockText(u))}</span>`
+                    : `<span class="dim">${t('尚未開始觀察')}</span>`,
                 ]),
                 ['', 'r', 'r', 'r', 'r', 'r', ''],
               ) +
@@ -1653,6 +1648,14 @@ export function accountPage(db: DB, q: URLSearchParams): string {
                     : tn('<div>已鎖定 {locked} / {n} 檔。{n} 檔全部鎖定才會提前出場。</div>', us.length, { locked: us.filter((u) => u.locked).length })
                   : t('<div><b>每日觀察自 {date} 起</b>，在那之前不會有任何鎖定。</div>', { date: esc(sp.observation_start ?? '—') })) +
                   t('<div>鎖定是<b>記憶式</b>的：某檔只要在任一觀察日收盤 ≥ {level}%，之後再跌也永久有效。</div>', { level: (Number(sp.knockout_level) * 100).toFixed(0) }) +
+                  (us.some((u) => u.missingCloses.length)
+                    ? t('<div><b>缺收盤價的日子</b>可能剛好收在出場價之上，所以不說未鎖定。更新報價時會向 Yahoo 補（要先啟用這個來源），當天休市的問過就不再算；補不到的，把那天的收盤價填進人工報價：{list}。</div>', {
+                        list: us
+                          .filter((u) => u.missingCloses.length)
+                          .map((u) => (u.securityId === null ? esc(u.name) : `<a href="/prices/edit?security=${u.securityId}">${esc(u.name)}</a>`))
+                          .join(listSep()),
+                      })
+                    : '') +
                   t('<div>到期實物交割的門檻是最差表現者低於期初的 {level}%（{list}）。</div>', {
                     level: (Number(sp.conversion_level) * 100).toFixed(0),
                     list: us
@@ -1753,7 +1756,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
    */
   const underlyingCharts = (() => {
     if (!sp || sp.kind !== 'fcn') return '';
-    const us = underlyings(db, sp, sp.observation_start ?? sp.issue_date ?? '2100-01-01');
+    const us = underlyings(db, sp);
     const uRange = q.get('range') ?? '1y';
     const uChips = (anchorId: string): string =>
       `<div class="ranges">` +

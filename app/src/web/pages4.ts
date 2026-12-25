@@ -192,7 +192,7 @@ export function recurringPage(db: DB, q: URLSearchParams, asked?: AskedPosting):
   const horizon = new Date(Date.parse(today) + 60 * 86400_000).toISOString().slice(0, 10);
   const upcoming = bills
     .flatMap((b) =>
-      occurrences(b.nextDate, b.frequency, today, horizon, 400, b.numberOfPayments).map((date) => ({
+      occurrences(b.nextDate, b.frequency, today, horizon, b.numberOfPayments, b.day).map((date) => ({
         date,
         b,
       })),
@@ -360,7 +360,7 @@ ${(() => {
           // did not happen has no honest entry to write, and a schedule that is
           // over should stop appearing -- neither was reachable from here.
           (() => {
-            const skipTo = nextOccurrence(d.date, d.bill.frequency);
+            const skipTo = nextOccurrence(d.date, d.bill.frequency, d.bill.day);
             return (
               `<form method="post" action="/recurring/skip" style="display:inline"
                      data-confirm="${esc(t('跳過 {date} 這一期？不寫進帳本，下次到期日推到 {next}。', { date: d.date, next: skipTo }))}">
@@ -755,7 +755,11 @@ ${error ? note(t('<b>沒有存檔</b>：{error}', { error: esc(error) })) : ''}
   外幣金額固定，{base}成本每個月隨匯率變。`, { base: baseName(BASE) })}</p>
 
   <div class="entry-grid">
-    <label>${t('下次發生日')}<input type="date" name="nextDate" value="${esc(existing?.nextDate ?? preset?.nextDate ?? today)}" required></label>
+    <label>${t('下次發生日')}<input type="date" name="nextDate" value="${esc(existing?.nextDate ?? preset?.nextDate ?? today)}" required>${
+      existing && existing.day !== Number(existing.nextDate.slice(8))
+        ? `<span class="dim tiny">${t('原本是 {day} 日，這個月沒有，所以是最後一天。日期不改的話，之後照樣是 {day} 日。', { day: existing.day })}</span>`
+        : ''
+    }</label>
     <label>${tc('field', '週期')}<select name="frequency" required>
       ${FREQUENCIES.map(
         (f) =>
@@ -890,12 +894,19 @@ ${table(
         : '<span class="dim">0</span>',
     c.nextPayment === null
       ? '<span class="dim">—</span>'
-      : c.nextPayment <= 0n
-        ? '<span class="dim">0</span>'
-        : `<b>${money(c.nextPayment, 0)}</b>` +
-          (c.instalmentOutstanding > 0n
-            ? `<br><span class="dim tiny">${tn('非全額，分期還有 {n} 期', c.instalments.reduce((m, p) => Math.max(m, p.remainingPeriods), 0))}</span>`
-            : ''),
+      : (c.nextPayment <= 0n
+          ? '<span class="dim">0</span>'
+          : `<b>${money(c.nextPayment, 0)}</b>` +
+            (c.instalmentOutstanding > 0n
+              ? `<br><span class="dim tiny">${tn('非全額，分期還有 {n} 期', c.instalments.reduce((m, p) => Math.max(m, p.remainingPeriods), 0))}</span>`
+              : '')) +
+        // Why it is not all that is owed, and what is planned instead of it.
+        (c.nextClosing && c.nextClosing <= today && c.nextPayment !== c.outstanding
+          ? `<br><span class="dim tiny">${t('{date} 結帳的欠款', { date: esc(c.nextClosing.slice(5)) })}</span>`
+          : '') +
+        (c.planned > 0n && c.planned !== c.nextPayment
+          ? `<br><span class="tiny">${t('<a href="/recurring">週期收支</a>排了 {amount}', { amount: money(c.planned, 0) })}</span>`
+          : ''),
     c.nextDue
       ? `<b>${esc(c.nextDue)}</b>` +
         (c.dueDaySource === 'derived' && c.dueConfidence
@@ -1731,10 +1742,8 @@ ${groups
         ]),
         ['', '', 'r'],
         true,
-      ),
-      tn('{n} 筆', g.total) +
-        (g.hits.length < g.total ? t('，列出前 {n}', { n: g.hits.length }) : '') +
-        (g.moreHref ? t(' · <a href="{href}">看全部</a>', { href: esc(g.moreHref) }) : ''),
+      ) + (g.moreHref ? `<p class="sub" style="margin:10px 0 0"><a href="${esc(g.moreHref)}">${tn('看全部 {n} 筆', g.total)}</a></p>` : ''),
+      tn('{n} 筆', g.total) + (g.hits.length < g.total ? t('，列出前 {n}', { n: g.hits.length }) : ''),
     ),
   )
   .join('')}`;

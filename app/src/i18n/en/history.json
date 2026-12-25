@@ -1,4 +1,5 @@
 {
+  "{name} 缺的收盤價": "Missing closes of {name}",
   "聯準會 H.10 沒有這個幣別": "Federal Reserve H.10 does not publish this currency",
   "{reason}；匯率改用聯準會 H.10 回補": "{reason}; FX history backfilled from Federal Reserve H.10 instead"
 }

@@ -737,7 +737,7 @@ See [THIRD_PARTY.md](../THIRD_PARTY.md) for terms. Everything can be priced by h
 - **Placeholder prices.** When AceMoney could not fetch a quote it sometimes wrote `1`; the
   import drops prices more than 50× below the series median (`OUTLIER_FACTOR` in `seed.ts`).
 - **Known issue: one price column, two kinds of price.** Imported history is unadjusted
-  (what the stock traded at), Yahoo history is split- and dividend-adjusted. Valuation uses
+  (what the stock traded at), Yahoo's closes are split-adjusted. Valuation uses
   only the latest quote, so balances are right, but long-run price charts can show a step at a
   split. Fixing it needs an `adjusted` flag or a second column.
 - **Performance:** `latestPrices(db, asOf)` was once 10× slower than without a date because
@@ -872,6 +872,9 @@ investment card and the portfolio's income column all use it.
   payments left. Bills appear `DUE_LOOKAHEAD_DAYS` (3) before their date, because on the due
   day an interbank transfer may already be too late. Overdue bills stay until posted or
   skipped; a skipped period uses a payment too.
+- **A schedule for the 29th to 31st** is due on the last day of a shorter month and on its own
+  day again after it. The template keeps the date that was typed, `next_date` is the one that
+  moves: `scheduleDay()` reads the day from the first where the second is a month's last day.
 - **Each period is posted or skipped once.** Its record (`bill_postings`, migration 10) is
   written in the transaction that writes the entries: the date it was scheduled for (`period`;
   the entry keeps the day it was paid), the rows it wrote and what each is, and the schedule's
@@ -1024,6 +1027,12 @@ automatically: what counts as one-off is the user's call.
 - **Structured notes** (`structured.ts`, page `/structured`): terms and underlyings from
   `structured.json` (coupon conditions, principal protection, knock-out and conversion
   levels), and a combined stress view across notes and direct holdings (`risk.ts`). A note whose underlying has no FX rate or quote is reported, not dropped.
+  Whether an underlying has locked is worked out from its closes since the observation began
+  (`underlyings`), never stored. A refresh keeps the newest price only, so a day without a price,
+  or with one taken while the market was open (`security_prices.note = 'intraday'`), leaves the
+  lock unknown (`locked: null`, said on the pages and to agents) until `fillUnderlyingCloses`
+  (`history.ts`) has asked Yahoo for that day. A weekday its answer has no session for is a
+  holiday, kept in `quote_runs` under `closes:<security>`. A split of an underlying is not handled.
 - **Range accruals** (`rates.ts`): a coupon paid only on days a reference rate (e.g. 10-year
   SOFR swap) sits inside a range. Two sources, kept apart in `reference_rates.source`: the
   actual swap rate (authoritative, but only recent days are public) and an estimate from the

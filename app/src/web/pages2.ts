@@ -27,6 +27,7 @@ import {
 import { ROLE_BY_KEY, isMapped, unmappedHtml } from '../roles.js';
 import { attributedRows } from '../attribution.js';
 import { adjustmentIds } from '../insurance.js';
+import { entryMatch } from '../search.js';
 import { tradeDetail } from './pages3.js';
 import { listSep, t, tc, tn } from '../i18n/index.js';
 
@@ -258,12 +259,9 @@ export function transactionsPage(db: DB, q: URLSearchParams): string {
   const where: string[] = ['t.bill_id IS NULL'];
   const args: Array<string | number> = [];
   if (search) {
-    // Single quotes. SQLite reads "" as an identifier, not an empty string, so
-    // this threw 'no such column: ""' and every search on this page died with a
-    // stack trace -- the double-quoted-string misfeature is off in better-sqlite3,
-    // which is the right default and why nobody noticed until a search was tried.
-    where.push("(t.comment LIKE ? OR a.name LIKE ? OR COALESCE(c.full_name, '') LIKE ? OR p.name LIKE ?)");
-    for (let i = 0; i < 4; i++) args.push(`%${search}%`);
+    const found = entryMatch(search);
+    where.push(found.sql);
+    args.push(...found.args);
   }
   if (acct) {
     where.push('(a.name = ? OR ta.name = ?)');
@@ -541,7 +539,7 @@ ${q.get('error') ? note(t('<b>沒有刪除</b>：{error}', { error: esc(q.get('e
 ${missingFx.length ? note(t('<b>合計不完整</b>：找不到 {currencies} 的匯率，該幣別以 0 計入。', { currencies: missingFx.join(listSep()) })) : ''}
 
 <form class="filters" method="get">
-  <input type="search" name="q" value="${esc(search)}" placeholder="${t('搜尋備註、帳戶、分類、收付款人…')}">
+  <input type="search" name="q" value="${esc(search)}" placeholder="${t('備註、帳戶、標的、分類、收付款人、金額、日期')}">
   <select name="type"><option value="">${t('全部類型')}</option>
     ${['income', 'expense', 'transfer'].map((k) => `<option value="${k}"${k === type ? ' selected' : ''}>${TYPE_LABEL[k]}</option>`).join('')}
   </select>

@@ -2884,13 +2884,14 @@ function noteFixture(db: import('../src/db.js').DB, accountId: number, addEntry:
 
 /**
  * A structured note's computed risk, as comparable text (bigints as strings).
- * The FX rate is left out (the seed-path ledger has none) and the product's
- * decimal terms are compared by value ("0.70" and "0.7" are one level).
+ * The FX rate is left out (the seed-path ledger has none), the product's
+ * decimal terms are compared by value ("0.70" and "0.7" are one level), and of a
+ * security's number, which is another one in each ledger, only that there is one.
  */
 function noteRiskJson(db: import('../src/db.js').DB, R: typeof import('../src/risk.js'), accountId: number): string {
   const n = R.structuredRisk(db).notes.find((x) => x.product.account_id === accountId);
   if (!n) return 'null';
-  return JSON.stringify({ ...n, rate: undefined, principalBase: undefined, product: normalTerms({ ...n.product, account_id: 0 }) }, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+  return JSON.stringify({ ...n, rate: undefined, principalBase: undefined, product: normalTerms({ ...n.product, account_id: 0 }) }, (k, v) => (typeof v === 'bigint' ? v.toString() : k === 'securityId' ? v !== null : v));
 }
 
 /** Structured terms with decimal strings in canonical form, for comparing two notes by value. */
@@ -4995,6 +4996,7 @@ async function main(): Promise<void> {
     await sourceGating();
     await (await import('./check-opening.js')).checkOpening(home, base);
     (await import('./check-today.js')).checkToday(home);
+    (await import('./check-search.js')).checkSearch(home);
     (await import('./check-fixed-ledger.js')).checkFixedLedger(home);
     (await import('./check-distributions.js')).checkDistributions(home);
     await (await import('./check-edits.js')).checkEdits(home, fail);
@@ -6368,7 +6370,7 @@ async function demoDates(): Promise<void> {
       if (nw.total <= D.ZERO || nw.unconverted.length) fail(`demo ${today}: net worth ${D.format(nw.total, 0)}, unconverted ${nw.unconverted.length}`);
       // The two FCNs always tell apart, and neither has met its early-exit terms.
       const room = allStructured(db).filter((p) => p.kind === 'fcn').map((p) => {
-        const us = underlyings(db, p, p.observation_start!);
+        const us = underlyings(db, p);
         if (us.every((u) => u.locked)) fail(`demo ${today}: ${p.code} would have been called early`);
         if (balanceOn(db, p.account_id, today) !== D.fromMinor(p.notional)) fail(`demo ${today}: ${p.code} holds ${D.format(balanceOn(db, p.account_id, today), 2)}`);
         return Math.min(...us.map((u) => 1 - Number(p.conversion_level) / Number(D.toString(u.ratio!, 6))));
@@ -6699,7 +6701,7 @@ async function cardAutopayShortfall(home: string): Promise<void> {
       const r = saveInstalment(db, { accountId: card, purchaseDate, original, periods: 3, firstDueDate });
       if (!r.ok) throw new Error(r.error);
     };
-    return { db, bank, spend, plan };
+    return { db, bank, card, spend, plan };
   };
   const cycleShort = (what: string, at: string, db: import('../src/db.js').DB, bank: number, short: string, label: RegExp, on = '2026-12-21') =>
     withClock(at, () => {
@@ -6759,6 +6761,61 @@ async function cardAutopayShortfall(home: string): Promise<void> {
           if (got !== `${date} ${amount}` || !row.includes(`<b>${date}</b>`) || !row.includes(`<b>${amount}</b>`))
             fail(`card page on ${at}: ${got}, want ${date} ${amount} (row has date ${row.includes(`<b>${date}</b>`)}, amount ${row.includes(`<b>${amount}</b>`)})`);
         });
+    } finally {
+      db.close();
+    }
+  }
+  {
+    // 信用卡, the planned payments on 帳戶 and the reminder say one thing of the debit of
+    // December 21: 2,000 on the statement of the 5th, not the 6,000 bought since.
+    const { db, bank, card, spend } = cycle('d');
+    const { accountsPage, upcomingFlows } = await import('../src/web/pages3.js');
+    const cell = (html: string, from: string) => html.slice(html.indexOf(from) + 1, html.indexOf('</tr>', html.indexOf(from))).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    const says = (what: string, want: { payment: string; planned: string[]; card?: RegExp; notCard?: RegExp; accounts: RegExp; short: string }, at = '2026-12-08') =>
+      withClock(at, () => {
+        const c = cardStatuses(db, { all: true })[0]!, s = shortfalls(db).find((x) => x.accountId === bank);
+        const flows = upcomingFlows(db).filter((f) => f.accountId === card).map((f) => `${f.date} ${f.amount === null ? 'open' : D.format(f.amount, 0)}${f.estimate ? ' estimated' : ''}`);
+        const out = upcomingFlows(db).filter((f) => f.accountId === bank).map((f) => `${f.date} ${f.amount === null ? 'open' : D.format(-f.amount, 0)}${f.estimate ? ' estimated' : ''}`);
+        const got = { payment: D.format(c.nextPayment!, 0), planned: flows, short: s ? `${D.toString(s.short, 0)} on ${s.date}` : 'none' };
+        const wanted = { payment: want.payment, planned: want.planned, short: want.short };
+        if (JSON.stringify(got) !== JSON.stringify(wanted) || JSON.stringify(out) !== JSON.stringify(flows)) fail(`one figure for a card debit, ${what}: ${JSON.stringify(got)}, want ${JSON.stringify(wanted)}`);
+        const cards = cell(cardsPage(db, new URLSearchParams()), 'Cycle Card</a>');
+        const accounts = accountsPage(db, new URLSearchParams()), list = accounts.slice(accounts.indexOf('近期排程扣款'));
+        const planned = cell(list, `>${want.planned[0]?.slice(0, 10)}<`);
+        if ((want.card && !want.card.test(cards)) || want.notCard?.test(cards)) fail(`the card page, ${what}: ${cards}`);
+        if (!want.accounts.test(planned)) fail(`the planned payments, ${what}: ${planned}`);
+      });
+    const schedule = (amount: string, id?: number) => {
+      const b = saveBill(db, { id, type: 'transfer', accountId: bank, toAccountId: card, amount, nextDate: '2026-12-20', frequency: 'monthly' });
+      if (!b.ok) throw new Error(b.error);
+      return b.id!;
+    };
+    try {
+      spend('2026-11-28', '2000');
+      spend('2026-12-07', '6000');
+      const b = schedule('0');
+      const january = '2027-01-20 open';
+      says('a schedule without an amount', { payment: '2,000', planned: ['2026-12-20 2,000 estimated', january], card: /2,000 12-05 結帳的欠款/, notCard: /排了/, accounts: /約 -2,000/, short: '1500 on 2026-12-21' });
+      schedule('500', b);
+      says('a schedule with another amount', { payment: '2,000', planned: ['2026-12-20 500', '2027-01-20 500'], card: /週期收支 排了 500/, accounts: / -500/, short: '1500 on 2026-12-21' });
+      schedule('2000', b);
+      says('a schedule with that amount', { payment: '2,000', planned: ['2026-12-20 2,000', '2027-01-20 2,000'], notCard: /排了/, accounts: / -2,000/, short: '1500 on 2026-12-20' });
+      // Who pays it is not in the card's terms: then it is the schedule that the reminder counts.
+      schedule('0', b);
+      if (!saveCard(db, { accountId: card, closingDay: 5, dueDay: 20, payFromId: bank, autopay: false }).ok) throw new Error('card terms');
+      says('without autopay', { payment: '2,000', planned: ['2026-12-20 2,000 estimated', january], accounts: /約 -2,000/, short: '1500 on 2026-12-20' });
+      // The next cycle, once this debit is past: everything owed until the closing of January 5.
+      says('the day after the debit', { payment: '8,000', planned: ['2027-01-20 8,000 estimated'], notCard: /結帳的欠款/, accounts: /約 -8,000/, short: '7500 on 2027-01-20' }, '2026-12-22');
+      const paid = addEntry(db, { date: '2026-12-08', type: 'transfer', accountId: bank, toAccountId: card, amount: '2000' });
+      if (!paid.ok) throw new Error(paid.error);
+      says('paid already', { payment: '0', planned: ['2026-12-20 0 estimated', january], card: / 0 12-05 結帳的欠款/, accounts: /約 0/, short: '1500 on 2026-12-08' });
+      // Nothing says what a schedule without an amount will be, where it pays no card.
+      const phone = saveBill(db, { type: 'expense', accountId: bank, amount: '0', nextDate: '2026-12-12', frequency: 'yearly' });
+      if (!phone.ok) throw new Error(phone.error);
+      withClock('2026-12-08', () => {
+        const row = cell(accountsPage(db, new URLSearchParams()).split('近期排程扣款')[1]!, '>2026-12-12<');
+        if (!/待填/.test(row) || / 0 /.test(row)) fail(`a schedule without an amount on 帳戶: ${row}`);
+      });
     } finally {
       db.close();
     }

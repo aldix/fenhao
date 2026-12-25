@@ -36,7 +36,7 @@
   "{name} 的配息（匯入時記了標的但沒填分類，由配息歸屬認回來）": "distributions of {name} (imported with the holding named but no category; matched by distribution attribution)",
   "只有「{name}」本身，不含子分類": "only “{name}” itself, not its subcategories",
   "<b>合計不完整</b>：找不到 {currencies} 的匯率，該幣別以 0 計入。": "<b>Totals incomplete</b>: no rate for {currencies}; that currency counts as 0.",
-  "搜尋備註、帳戶、分類、收付款人…": "Search memo, account, category, payee…",
+  "備註、帳戶、標的、分類、收付款人、金額、日期": "Memo, account, security, category, payee, amount, date",
   "全部類型": "All types",
   "全部帳戶": "All accounts",
   "全部分類": "All categories",

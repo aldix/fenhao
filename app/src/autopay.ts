@@ -33,7 +33,7 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import type { StatementPlan } from './statement-import.js';
 import { addDays } from './statements/text.js';
-import { nextOccurrence, returnPeriod, saveBill, skipBill, takeOver } from './recurring.js';
+import { nextOccurrence, returnPeriod, saveBill, scheduleDay, skipBill, takeOver } from './recurring.js';
 import { listSep, t } from './i18n/index.js';
 
 export interface AutopayBill {
@@ -41,6 +41,8 @@ export interface AutopayBill {
   templateId: number;
   accountId: number;
   date: string;
+  /** scheduleDay() */
+  day: number;
   from: string;
   to: string;
   amount: D.Dec;
@@ -182,7 +184,7 @@ export function planAutopay(db: DB, plan: StatementPlan, protect: ReadonlySet<nu
   const all = (
     db
       .prepare(
-        `SELECT b.id AS billId, t.id AS templateId, t.to_account_id AS accountId, b.next_date AS date,
+        `SELECT b.id AS billId, t.id AS templateId, t.to_account_id AS accountId, b.next_date AS date, t.date AS typed,
                 a.name AS "from", ta.name AS "to", t.transfer_amount AS amount, b.frequency,
                 b.number_of_payments AS payments, b.origin
            FROM bills b
@@ -194,8 +196,8 @@ export function planAutopay(db: DB, plan: StatementPlan, protect: ReadonlySet<nu
             AND (b.currency IS NULL OR b.currency = ?)
           ORDER BY b.next_date, b.id`,
       )
-      .all(...accounts, s.currency, s.currency, s.currency) as Array<Omit<AutopayBill, 'amount'> & { amount: number | null }>
-  ).map((r) => ({ ...r, amount: D.fromMinor(r.amount ?? 0) }));
+      .all(...accounts, s.currency, s.currency, s.currency) as Array<Omit<AutopayBill, 'amount' | 'day'> & { amount: number | null; typed: string }>
+  ).map(({ typed, ...r }) => ({ ...r, amount: D.fromMinor(r.amount ?? 0), day: scheduleDay(r.date, typed) }));
   const last = addDays(s.dueDate ?? addDays(s.closingDate, 30), 7);
   // A finished schedule (no payments left) still shapes the arrangement when it
   // posted in this period, wherever that posting went: a card paid off by it
@@ -210,7 +212,7 @@ export function planAutopay(db: DB, plan: StatementPlan, protect: ReadonlySet<nu
   const early = bills.find((b) => b.date <= s.closingDate);
   if (early) return { kind: 'overdue', bill: early };
   const due = bills.filter((b) => b.date <= last);
-  const twice = due.find((b) => b.payments !== 1 && nextOccurrence(b.date, b.frequency) <= last);
+  const twice = due.find((b) => b.payments !== 1 && nextOccurrence(b.date, b.frequency, b.day) <= last);
   if (twice) return { kind: 'repeats', bill: twice };
   if (new Set(due.map((b) => b.accountId)).size < due.length) return { kind: 'several', bills: due };
   // What payments already put on the statement's cards in the period, by where

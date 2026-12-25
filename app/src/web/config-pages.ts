@@ -44,6 +44,7 @@ import {
   ACCRUAL_SERIES,
   deleteStructured,
   loadStructuredSeed,
+  lockText,
   saveStructured,
   STRUCTURED_KINDS,
   structuredProduct,
@@ -51,6 +52,7 @@ import {
 import { structuredRisk } from '../risk.js';
 import { accrual } from '../rates.js';
 import { deleteManualPrice, loadManualPriceSeed, manualPriceSecurities, priceRows, priceSource, saveManualPrice } from '../manual-prices.js';
+import { INTRADAY } from '../runlog.js';
 import { esc } from './charts.js';
 import { accountLink, card, note, rowIcon, signClass } from './layout.js';
 import { baseCurrency } from '../base-currency.js';
@@ -868,7 +870,7 @@ function structuredComputed(db: DB, accountId: number): string {
             pct(u.ratio),
             u.koPrice !== null ? D.format(u.koPrice, 2) : '—',
             u.conversionPrice !== null ? D.format(u.conversionPrice, 2) : '—',
-            u.locked ? `<span class="neg">${t('已鎖定 {date}', { date: esc(u.lockedOn ?? '') })}</span>` : u.observationStarted ? t('未鎖定') : `<span class="dim">${t('觀察期未開始')}</span>`,
+            u.observationStarted ? `<span class="nb ${u.locked ? 'neg' : u.locked === null ? 'warnish' : ''}">${esc(lockText(u))}</span>` : `<span class="dim">${t('觀察期未開始')}</span>`,
           ]),
           ['', 'r', 'r', 'r', 'r', 'r', ''],
         ),
@@ -1082,7 +1084,7 @@ ${card(
           esc(r.price),
           r.source === 'user'
             ? `<b>${t('手動')}</b> <span class="dim tiny">${esc(r.note ?? '')}</span>`
-            : `<span class="dim tiny">${esc(r.source)}</span>`,
+            : `<span class="dim tiny">${esc(r.source)}${r.note === INTRADAY ? ` · ${t('盤中價，不是收盤價')}` : ''}</span>`,
           r.source === 'user' ? deleteButton('/prices/delete', { securityId: s.id, date: r.date }, t('刪除 {date} 的手動價格？', { date: r.date })) : '',
         ]),
         ['', 'r', '', ''],

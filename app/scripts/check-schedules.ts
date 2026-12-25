@@ -63,6 +63,7 @@ export async function checkSchedules(home: string, fail: (what: string) => void)
   files(home, no);
   if (problems) return;
   console.log('  ✓ each scheduled date is posted or skipped once and uses one payment, whatever day it was paid; a page sent twice, an old one or a second client writes nothing');
+  console.log('  ✓ one due on the 29th to 31st is due on the last day of a shorter month and on its own day again after it, also when the form is saved in between');
   console.log('  ✓ undoing the latest posting restores the date and the payments left exactly; an older one, or one after which the schedule was skipped, edited or deleted, leaves it, and can be entered again without using a payment');
   console.log('  ✓ a delete button on any page, and an agent\'s draft, whose word on the schedule no longer holds deletes nothing: where it stands, why it stays, whether the period can be entered again');
   console.log('  ✓ a posting from before there were records loses its entries only, when that is what was asked for; an agent\'s undo brings back rows, record and schedule, or nothing');
@@ -182,6 +183,57 @@ async function schedules(home: string, l: Locale, fail: (what: string) => void):
           works(await only([...gone(ids), ...back(b, due), ...extra(name)], () => way(ids[0]!)));
           stands(b, due, left);
         });
+    await step('due on the last days of a month: a shorter month ends before them, the next one does not', async () => {
+      const y = Number(ledgerToday().slice(0, 4)) + 1, feb = `${y}-02-${new Date(Date.UTC(y, 2, 0)).getUTCDate()}`;
+      const payer = account('Month-end Bank');
+      const ahead = () => upcomingFlows(db, 600).filter((f) => f.accountId === payer).map((f) => f.date).slice(0, 4);
+      const change = (b: number, o: Partial<R.BillInput>) =>
+        must(R.saveBill(db, { id: b, type: 'expense', accountId: payer, amount: '1200', categoryId: food, nextDate: schedule(b).next, frequency: 'monthly', ...o }));
+      for (const [day, due] of [
+        [28, [`${y}-01-28`, `${y}-02-28`, `${y}-03-28`, `${y}-04-28`, `${y}-05-28`]],
+        [29, [`${y}-01-29`, feb, `${y}-03-29`, `${y}-04-29`, `${y}-05-29`]],
+        [31, [`${y}-01-31`, feb, `${y}-03-31`, `${y}-04-30`, `${y}-05-31`]],
+      ] as Array<[number, string[]]>) {
+        const b = monthly({ nextDate: due[0], numberOfPayments: null, accountId: payer });
+        assert.deepEqual(ahead(), due.slice(0, 4), `the projection of day ${day}`);
+        await posted('postBill', b);
+        assert.deepEqual([schedule(b).next, ahead()], [due[1], due.slice(1)]);
+        assert.equal(R.duePosts(db, { today: `${y}-03-30` }).find((d) => d.bill.id === b)?.periodsDue, day === 31 ? 1 : 2);
+        // Another amount, saved from the form: the date is left as the page shows it.
+        const form = await formOn(`/recurring/edit?id=${b}`, '/recurring/save', b);
+        form.set('amount', '1300');
+        works(await answer(await send('/recurring/save', form.submit())));
+        assert.equal((await get(`/recurring/edit?id=${b}`)).includes(en ? `for day ${day} of the month` : `原本是 ${day} 日`), Number(feb.slice(8)) < day);
+        works(said(R.skipBill(db, b)));
+        assert.deepEqual([schedule(b).next, ahead()[0]], [due[2], due[2]], `day ${day} after February`);
+        const [march] = await posted('an agent', b);
+        assert.equal(schedule(b).next, due[3]);
+        works(await WAYS.unpostBill!(march!));
+        for (const how of ['postBill', 'an agent']) await posted(how, b);
+        assert.equal(schedule(b).next, due[4]);
+        R.deleteBill(db, b);
+      }
+      // Another date typed while it stood on the last day of February is meant. Another rhythm leaves the day as it was.
+      for (const [what, o, next] of [
+        ['a new date', { nextDate: `${y}-02-25` }, `${y}-03-25`],
+        ['every quarter', { frequency: 'quarterly' }, `${y}-05-31`],
+        ['every week', { frequency: 'weekly' }, `${y}-03-07`],
+      ] as const) {
+        const b = monthly({ nextDate: `${y}-01-31`, numberOfPayments: null, accountId: payer });
+        works(said(R.skipBill(db, b)));
+        change(b, o);
+        works(said(R.skipBill(db, b)));
+        assert.equal(schedule(b).next, next, what);
+      }
+      // One that goes by weeks has no day of the month to go back to: nothing about one on its form, nor once it goes by months.
+      const b = monthly({ nextDate: `${y}-01-31`, frequency: 'weekly', numberOfPayments: null, accountId: payer });
+      for (let week = 0; week < 4; week++) works(said(R.skipBill(db, b)));
+      assert.equal(schedule(b).next, `${y}-02-28`);
+      assert(!(await get(`/recurring/edit?id=${b}`)).includes(en ? 'of the month' : '原本是'));
+      change(b, {});
+      works(said(R.skipBill(db, b)));
+      assert.equal(schedule(b).next, `${y}-03-28`, 'every month instead of every week');
+    });
     await step('a date or amount corrected afterwards does not change which payment it was', async () => {
       const b = monthly(), m = mortgage('2.4', '2026-10-07', { numberOfPayments: 3 });
       made.push(m.id);

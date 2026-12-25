@@ -25,6 +25,12 @@ last stored price and date, and the dashboard, the account page and the refresh 
 never mistaken for a real one, or for zero. You can always price a holding by hand instead
 (manual prices, statement valuations).
 
+**Underlyings of an FCN.** Whether one has locked depends on every close since the observation
+began, and a refresh stores the newest price only. With `yahoo` enabled, a refresh also asks
+for the days that have no close: one request per underlying with such days, and a day the
+exchange was closed is not asked for again. Until a close is there the page says it cannot
+tell, never "not locked". A price taken while the market was open is not that day's close.
+
 **Exchange rates.** By default they come from the Federal Reserve's H.10 release
 (official, no API key). H.10 is published weekly for the week before, so the newest rate
 is usually 4 to 10 days old; every rate keeps its date and source

@@ -697,6 +697,7 @@ export function structuredNotes(db: DB): ToolResult {
         to_knockout: frac(u.toKo),
         knocked_out: u.locked,
         knocked_out_on: u.lockedOn,
+        days_without_close: u.missingCloses,
       })),
     };
   });
@@ -752,7 +753,8 @@ export function structuredNotes(db: DB): ToolResult {
   const noConversion = r.notes.filter((n) => n.underlyings.length && !n.product.conversion_level).map((n) => n.product.code);
   const noUnderlyings = r.notes.filter((n) => n.status === 'no_underlyings').map((n) => ({ account_id: n.product.account_id, code: n.product.code }));
   const partialExposure = r.exposure.filter((e) => e.linkedUnconverted.length > 0 || e.directUnknown).map((e) => e.symbol);
-  const incomplete = r.unconverted.length > 0 || partlyPriced.length > 0 || noConversion.length > 0 || noUnderlyings.length > 0 || r.stressExcluded.length > 0 || missingFixings.length > 0 || partialExposure.length > 0;
+  const lockUnknown = r.notes.filter((n) => n.underlyings.some((u) => u.locked === null)).map((n) => n.product.code);
+  const incomplete = r.unconverted.length > 0 || lockUnknown.length > 0 || partlyPriced.length > 0 || noConversion.length > 0 || noUnderlyings.length > 0 || r.stressExcluded.length > 0 || missingFixings.length > 0 || partialExposure.length > 0;
   // The closest note to conversion, among those whose every underlying has a price.
   const nearest = r.notes
     .filter((n) => n.unpricedLegs.length === 0 && n.bufferToConversion !== null)
@@ -770,6 +772,7 @@ export function structuredNotes(db: DB): ToolResult {
       nearestText +
       (r.unconverted.length ? ` INCOMPLETE: no FX rate for ${r.unconverted.join(', ')}; those notes and holdings are left out of every ${BASE} figure.` : '') +
       (partlyPriced.length ? ` INCOMPLETE: ${partlyPriced.join(', ')} have underlyings without a price: their risk is unknown, not safe.` : '') +
+      (lockUnknown.length ? ` INCOMPLETE: ${lockUnknown.join(', ')} have an underlying of which it cannot be told whether it has knocked out (knocked_out null: a day since the observation began has no close, or the initial price is missing); that is not "no".` : '') +
       (noUnderlyings.length ? ` INCOMPLETE: ${noUnderlyings.map((n) => n.code).join(', ')} list no underlyings in their terms: no worst name, no buffer and no stress loss.` : '') +
       (noConversion.length ? ` INCOMPLETE: ${noConversion.join(', ')} have no conversion level in their terms: no buffer and no stress loss.` : '') +
       (missingFixings.length ? ` INCOMPLETE: ${missingFixings.join(', ')} lack reference-rate fixings for elapsed days; the coupon range is wide until they arrive.` : '') +
@@ -779,6 +782,7 @@ export function structuredNotes(db: DB): ToolResult {
       incomplete,
       unconverted: r.unconverted,
       partly_priced_notes: partlyPriced,
+      notes_with_unknown_knockout: lockUnknown,
       notes_without_conversion_level: noConversion,
       notes_without_underlyings: noUnderlyings,
       range_accruals_missing_fixings: missingFixings,

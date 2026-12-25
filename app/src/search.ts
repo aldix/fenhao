@@ -58,30 +58,41 @@ function asDatePrefix(q: string): string | null {
   return /^\d{4}(-\d{2}(-\d{2})?)?$/.test(q.trim()) ? q.trim() : null;
 }
 
+/**
+ * The entries a search finds: for the box that looks everywhere, and for the list
+ * that its 看全部 opens, so that what was counted is what is listed. SQL over the
+ * tables as both of them join them: t, a, ta (the other side of a transfer), c, p, sec.
+ */
+export function entryMatch(query: string): { sql: string; args: Array<string | number> } {
+  const q = query.trim();
+  const text = ['t.comment', 'a.name', 'ta.name', 'c.full_name', 'p.name', 'sec.name'];
+  const sql = text.map((column) => `${column} LIKE ?`);
+  const args: Array<string | number> = text.map(() => `%${q}%`);
+  const minor = asAmountMinor(q);
+  if (minor !== null) {
+    sql.push('ABS(t.amount) = ?', 'ABS(t.transfer_amount) = ?');
+    args.push(minor, minor);
+  }
+  // The start of the date rather than any part of it: '2026-08' should mean
+  // August, not "any row whose comment happens to contain 2026-08".
+  const datePrefix = asDatePrefix(q);
+  if (datePrefix) {
+    sql.push('t.date LIKE ?');
+    args.push(`${datePrefix}%`);
+  }
+  return { sql: `(${sql.join(' OR ')})`, args };
+}
+
 export function search(db: DB, query: string): SearchGroup[] {
   const q = query.trim();
   if (q.length < 1) return [];
   const like = `%${q}%`;
-  const minor = asAmountMinor(q);
-  const datePrefix = asDatePrefix(q);
   const out: SearchGroup[] = [];
   // The full-width space between detail fields; a middle dot in English.
   const sep = t('　');
 
   // --- 交易 -----------------------------------------------------------------
-  // The date test is a prefix rather than a LIKE on the whole column: '2026-08'
-  // should mean August, not "any row whose comment happens to contain 2026-08".
-  const txWhere =
-    `t.bill_id IS NULL AND (
-       t.comment LIKE @like
-       OR a.name LIKE @like
-       OR COALESCE(ta.name, '') LIKE @like
-       OR COALESCE(c.full_name, '') LIKE @like
-       OR COALESCE(p.name, '') LIKE @like
-       OR COALESCE(sec.name, '') LIKE @like
-       ${minor !== null ? 'OR ABS(t.amount) = @minor OR ABS(COALESCE(t.transfer_amount, 0)) = @minor' : ''}
-       ${datePrefix ? "OR substr(t.date, 1, length(@datePrefix)) = @datePrefix" : ''}
-     )`;
+  const match = entryMatch(q);
   const txFrom = `
     FROM transactions t
     JOIN accounts a ON a.id = t.account_id
@@ -91,10 +102,9 @@ export function search(db: DB, query: string): SearchGroup[] {
     LEFT JOIN payees p ON p.id = t.payee_id
     LEFT JOIN trades tr ON tr.transaction_id = t.id
     LEFT JOIN securities sec ON sec.id = tr.security_id
-   WHERE ${txWhere}`;
-  const params = { like, minor: minor ?? 0, datePrefix: datePrefix ?? '' };
+   WHERE t.bill_id IS NULL AND ${match.sql}`;
   const txTotal = (
-    db.prepare(`SELECT COUNT(DISTINCT t.id) AS n ${txFrom}`).get(params) as { n: number }
+    db.prepare(`SELECT COUNT(DISTINCT t.id) AS n ${txFrom}`).get(...match.args) as { n: number }
   ).n;
   if (txTotal) {
     const rows = db
@@ -105,7 +115,7 @@ export function search(db: DB, query: string): SearchGroup[] {
            ${txFrom}
            ORDER BY t.date DESC, t.id DESC LIMIT ${PER_GROUP}`,
       )
-      .all(params) as Array<{
+      .all(...match.args) as Array<{
       id: number;
       date: string;
       type: string;

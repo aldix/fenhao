@@ -219,6 +219,8 @@
   "自動": "Auto",
   "未來 45 天沒有排程": "Nothing scheduled in the next 45 days",
   "來自週期收支的排程": "From the recurring bills",
+  "約 {amount}": "about {amount}",
+  "待填": "To fill in",
   "排序": "Sort",
   "每個分類內排序，分類本身的順序不變。預先登記的未來交易也算 —— 那些正是你在用的帳戶": "Sorts within each class; the classes keep their order. Future entries count too: those are the accounts in use",
   "各類別合計": "Totals by class",
@@ -361,13 +363,12 @@
   "距出場價": "To knock-out",
   "已在門檻上": "at or above the level",
   "還需 +{pct}": "needs +{pct}",
-  "已鎖定 {date}": "Locked {date}",
-  "未鎖定": "Not locked",
   "尚未開始觀察": "observation not started",
   "<div><b>{n} 檔全部鎖定</b> — 已符合提前出場條件。</div>": {
     "one": "<div><b>The underlying is locked</b>: the early-redemption condition is met.</div>",
     "other": "<div><b>All {n} underlyings are locked</b>: the early-redemption condition is met.</div>"
   },
+  "<div><b>缺收盤價的日子</b>可能剛好收在出場價之上，所以不說未鎖定。更新報價時會向 Yahoo 補（要先啟用這個來源），當天休市的問過就不再算；補不到的，把那天的收盤價填進人工報價：{list}。</div>": "<div><b>A day without a close</b> may be the one that ended above the exit price, so this does not say “not locked”. Updating the quotes asks Yahoo for those days (that source has to be enabled first); a day the market was closed stops counting once it was asked for. What stays missing can be entered as a manual price: {list}.</div>",
   "<div>已鎖定 {locked} / {n} 檔。{n} 檔全部鎖定才會提前出場。</div>": {
     "one": "<div>{locked} / {n} locked. Early redemption needs it locked.</div>",
     "other": "<div>{locked} / {n} locked. Early redemption needs all {n} locked.</div>"

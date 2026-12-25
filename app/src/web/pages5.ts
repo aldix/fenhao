@@ -5,6 +5,7 @@
 import type { DB } from '../db.js';
 import * as D from '../decimal.js';
 import { structuredRisk, type NoteRisk } from '../risk.js';
+import { lockText } from '../structured.js';
 import { TAX_TABLE, taxEstimate, type TaxLine } from '../tax.js';
 import { issuerNames } from '../statements/index.js';
 import { listSinopacReports, planSinopac, readSinopacReport, sinopacSettlementAccount } from '../brokers.js';
@@ -91,7 +92,10 @@ export function structuredPage(db: DB, q?: URLSearchParams): string {
           u.initialPrice ? money(u.initialPrice, 2) : '<span class="dim">—</span>',
           u.lastPrice ? `${money(u.lastPrice, 2)} <span class="dim tiny">${esc(u.lastDate ?? '')}</span>` : '—',
           u.ratio ? `<span class="${u.ratio >= D.parse('1') ? 'pos' : 'neg'}">${pc(u.ratio)}</span>` : '—',
-          u.locked ? `<span class="neg">${t('已鎖定 {date}', { date: esc(u.lockedOn ?? '') })}</span>` : u.toKo !== null ? (u.toKo <= D.ZERO ? t('已在出場價之上') : t('還要漲 {pct}', { pct: pc(u.toKo) })) : '—',
+          u.locked
+            ? `<span class="neg">${esc(lockText(u))}</span>`
+            : (u.toKo !== null ? (u.toKo <= D.ZERO ? t('已在出場價之上') : t('還要漲 {pct}', { pct: pc(u.toKo) })) : '—') +
+              (u.locked === null ? `<br><span class="tiny warnish">${esc(lockText(u))}</span>` : ''),
           buf === null ? '—' : buf <= D.ZERO ? `<span class="pos"><b>${t('已跌破')}</b></span>` : t('可再跌 {pct}', { pct: pc(buf) }),
         ];
       });

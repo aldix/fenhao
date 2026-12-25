@@ -226,6 +226,11 @@ day, are already on the timeline and come off; later ones belong to a later due 
 another currency with no rate into the bank's is not counted at the wrong size: 總覽 and the
 MCP cash forecast say that account's forecast is incomplete.
 
+That figure, before what 週期收支 pay, is 下期約 on 信用卡 (`nextDebit()` in `cards.ts`): the
+page names the closing date when it goes by the statement, and what 週期收支 pay when that is
+another amount. On 帳戶 a 週期收支 without an amount shows what is left of it, marked 約, for its
+first payment up to a week past the due day. Where nothing says what a schedule without an
+amount will be, it says 待填, never 0.
 
 - autopays into one card only: that one takes 本期應繳, less what payments already credited
   to the printed cards in the period -- scheduled postings and transfers from a bank account

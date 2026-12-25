@@ -42,5 +42,14 @@
   "第 {n} 檔標的的期初訂價日「{date}」不是有效的日期": "Underlying {n}: the initial fixing date “{date}” is not a valid date",
   "期初價尚未取得": "Initial price not yet available",
   "FCN 至少要有一檔連結標的": "An FCN needs at least one underlying",
-  "這個帳戶沒有結構型商品條款": "This account has no structured-note terms"
+  "這個帳戶沒有結構型商品條款": "This account has no structured-note terms",
+  "已鎖定 {date}": "Locked {date}",
+  "未鎖定": "Not locked",
+  "到 {date} 為止未鎖定": "Not locked as of {date}",
+  "無法判斷：缺期初價": "Cannot be told: no initial price",
+  "無法判斷：缺 {days} 的收盤價": "Cannot be told: no close for {days}",
+  "無法判斷：{first} 起有 {n} 天沒有收盤價": {
+    "one": "Cannot be told: {n} day without a close since {first}",
+    "other": "Cannot be told: {n} days without a close since {first}"
+  }
 }

@@ -32,7 +32,8 @@ import {
   optionalDecimal,
 } from './edits.js';
 import { SOFR_CMS_10Y } from './rates.js';
-import { t, tc } from './i18n/index.js';
+import { INTRADAY } from './runlog.js';
+import { listSep, t, tc, tn } from './i18n/index.js';
 import { ledgerToday } from './today.js';
 
 export interface StructuredProduct {
@@ -161,6 +162,8 @@ export function seedStructured(db: DB): number {
 }
 
 export interface Underlying {
+  /** Where its closes are kept; null when no security has its symbol. */
+  securityId: number | null;
   name: string;
   symbol: string;
   initialPrice: D.Dec | null;
@@ -172,9 +175,20 @@ export interface Underlying {
   ratio: D.Dec | null;
   koPrice: D.Dec | null;
   conversionPrice: D.Dec | null;
-  /** Closed at or above the knock-out level on an observation day -- permanent. */
-  locked: boolean;
+  /**
+   * Closed at or above the knock-out level on an observation day -- permanent.
+   * Null when that cannot be told: a day since the observation began has no close
+   * (missingCloses), or there is no initial price. False is as of observedTo.
+   */
+  locked: boolean | null;
   lockedOn: string | null;
+  /** The last close since the observation began; null before the first. */
+  observedTo: string | null;
+  /**
+   * Weekdays from the observation start to that close that have none, save
+   * those known as holidays (holidaysSeen). Empty once it is locked.
+   */
+  missingCloses: string[];
   /** Move needed from here to reach the knock-out level. */
   toKo: D.Dec | null;
   observationStarted: boolean;
@@ -241,14 +255,42 @@ export function seedUnderlyings(db: DB): number {
   return n;
 }
 
+const addDays = (iso: string, n: number): string => new Date(Date.parse(iso) + n * 86400_000).toISOString().slice(0, 10);
+
+function weekdays(from: string, to: string): string[] {
+  const out: string[] = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) if (new Date(d).getUTCDay() % 6) out.push(d);
+  return out;
+}
+
+/**
+ * Weekdays the exchange of a symbol was closed on: the price history, asked for
+ * a missing close, had none that day (fillUnderlyingCloses in history.ts).
+ */
+function holidaysSeen(db: DB): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const { detail } of db
+    .prepare("SELECT detail FROM quote_runs WHERE source = 'yahoo' AND ok = 1 AND subject LIKE 'closes:%'")
+    .all() as Array<{ detail: string }>) {
+    const [symbol, , ...days] = JSON.parse(detail) as string[];
+    out.set(symbol!, new Set([...(out.get(symbol!) ?? []), ...days]));
+  }
+  return out;
+}
+
 /**
  * Underlyings with their current standing.
  *
  * Prices come from `underlying_prices`, refreshed alongside everything else.
  * Lock status is computed by scanning observation-day closes rather than being
  * recorded, because that makes it impossible for the flag to go stale.
+ *
+ * The observation opens at the end of a note's first coupon period, which differs
+ * per note: one start for all of them had a note locked a month before its first
+ * observation day.
  */
-export function underlyings(db: DB, p: StructuredProduct, observationStart: string): Underlying[] {
+export function underlyings(db: DB, p: StructuredProduct): Underlying[] {
+  const observationStart = p.observation_start ?? p.issue_date ?? '2100-01-01';
   const rows = db
     .prepare('SELECT * FROM structured_underlyings WHERE account_id = ? ORDER BY rowid')
     .all(p.account_id) as Array<{
@@ -260,22 +302,33 @@ export function underlyings(db: DB, p: StructuredProduct, observationStart: stri
   }>;
   const today = ledgerToday();
   const started = today >= observationStart;
+  const holidays = holidaysSeen(db);
 
   return rows.map((r) => {
     const init = r.initial_price ? D.parse(r.initial_price) : null;
     const ko = init && p.knockout_level ? D.mul(init, D.parse(p.knockout_level)) : null;
     const conv = init && p.conversion_level ? D.mul(init, D.parse(p.conversion_level)) : null;
+    const { id = null } = (db.prepare('SELECT id FROM securities WHERE quote_symbol = ? LIMIT 1').get(r.symbol) ?? {}) as { id?: number };
     const series = db
-      .prepare(
-        `SELECT date, price FROM security_prices
-          WHERE security_id = (SELECT id FROM securities WHERE quote_symbol = ? LIMIT 1)
-            AND CAST(price AS REAL) > 0 ORDER BY date`,
-      )
-      .all(r.symbol) as Array<{ date: string; price: string }>;
+      .prepare('SELECT date, price, note FROM security_prices WHERE security_id = ? AND CAST(price AS REAL) > 0 ORDER BY date')
+      .all(id) as Array<{ date: string; price: string; note: string | null }>;
     const last = series[series.length - 1];
-    const hit = ko ? series.find((x) => x.date >= observationStart && D.parse(x.price) >= ko) : undefined;
+    // A price from an open session is not that day's close.
+    const closes = series.filter((x) => x.date >= observationStart && x.note !== INTRADAY);
+    const hit = ko ? closes.find((x) => D.parse(x.price) >= ko) : undefined;
+    const observedTo = closes[closes.length - 1]?.date ?? null;
+    // Without a close yet, every day before today counts as missing.
+    const end = observedTo ?? addDays(today, -1);
+    const have = new Set(closes.map((x) => x.date));
+    const missing =
+      hit || !ko
+        ? []
+        : weekdays(observationStart, p.maturity_date && p.maturity_date < end ? p.maturity_date : end).filter(
+            (d) => !have.has(d) && !holidays.get(r.symbol)?.has(d),
+          );
     const lastPrice = last ? D.parse(last.price) : null;
     return {
+      securityId: id,
       name: r.name,
       symbol: r.symbol,
       initialPrice: init,
@@ -286,12 +339,30 @@ export function underlyings(db: DB, p: StructuredProduct, observationStart: stri
       ratio: init && lastPrice && init !== 0n ? D.div(lastPrice, init) : null,
       koPrice: ko,
       conversionPrice: conv,
-      locked: !!hit,
+      locked: hit ? true : missing.length || (started && !ko && p.knockout_level) ? null : false,
       lockedOn: hit?.date ?? null,
+      observedTo,
+      missingCloses: missing,
       toKo: ko && lastPrice && lastPrice !== 0n ? D.div(ko - lastPrice, lastPrice) : null,
       observationStarted: started,
     };
   });
+}
+
+/** Whether an underlying has locked, in the same words on every page. For one whose observation has begun. */
+export function lockText(u: Underlying): string {
+  if (u.locked) return t('已鎖定 {date}', { date: u.lockedOn! });
+  if (u.locked === null) {
+    const days = u.missingCloses.map((d) => d.slice(5));
+    if (!days.length) return t('無法判斷：缺期初價');
+    return days.length > 3
+      ? tn('無法判斷：{first} 起有 {n} 天沒有收盤價', days.length, { first: days[0]! })
+      : t('無法判斷：缺 {days} 的收盤價', { days: days.join(listSep()) });
+  }
+  // Closes that have not been fetched yet are not said to be below the level.
+  return u.observedTo && weekdays(addDays(u.observedTo, 1), addDays(ledgerToday(), -1)).length
+    ? t('到 {date} 為止未鎖定', { date: u.observedTo.slice(5) })
+    : t('未鎖定');
 }
 
 export function allStructured(db: DB): StructuredProduct[] {

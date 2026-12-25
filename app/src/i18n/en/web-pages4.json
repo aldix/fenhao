@@ -137,6 +137,7 @@
   "轉帳": "Transfer",
   "房貸、跟會、定期定額扣款請選「轉帳」— 錢是進到你自己的貸款或投資帳戶，\n  不是消費。頁面上仍會算進每月支出。<br>\n  <b>計價幣別</b>只有在「這筆錢本來就是外幣、但從{base}帳戶付」時才要改，例如以外幣計價的海外房租 —\n  外幣金額固定，{base}成本每個月隨匯率變。": "Choose “Transfer” for mortgage, ROSCA and monthly investment debits: the money goes into your own loan or investment account; it is not spending. The page still counts it in monthly outgoings.<br><b>Currency</b> only needs changing when the money is really in a foreign currency but paid from a {base} account, such as rent abroad priced in a foreign currency: the foreign amount is fixed and the {base} cost moves with the exchange rate each month.",
   "下次發生日": "Next date",
+  "原本是 {day} 日，這個月沒有，所以是最後一天。日期不改的話，之後照樣是 {day} 日。": "This is for day {day} of the month; this month is shorter, so it falls on the last day. Leave the date as it is and it goes back to day {day} afterwards.",
   "計價幣別": "Currency",
   "跟著帳戶": "Account's currency",
   "請選擇": "Choose",
@@ -193,6 +194,8 @@
   "卡片": "Card",
   "未繳本金": "Outstanding",
   "下期約": "Next payment (approx.)",
+  "{date} 結帳的欠款": "owed at the {date} closing",
+  "<a href=\"/recurring\">週期收支</a>排了 {amount}": "<a href=\"/recurring\">recurring bills</a> pay {amount}",
   "下次繳款日": "Next due date",
   "扣款帳戶": "Paid from",
   "結帳日": "Closing day",
@@ -405,7 +408,10 @@
     "other": "{n} results for “{q}”"
   },
   "，列出前 {n}": ", first {n} shown",
-  " · <a href=\"{href}\">看全部</a>": " · <a href=\"{href}\">see all</a>",
+  "看全部 {n} 筆": {
+    "one": "See all {n} entry",
+    "other": "See all {n} entries"
+  },
   "field|週期": "Frequency",
   "bill|不計入合計": "Not in the total",
   "bill|到期日": "Due date",

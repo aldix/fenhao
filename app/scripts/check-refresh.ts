@@ -93,6 +93,8 @@ async function main(): Promise<void> {
     '2222.TW': { price: 9, at: '2026-03-16T05:30:00Z' },
     '4444.TWO': { price: 40, at: '2026-03-18T05:30:00Z' },
   };
+  /** Daily closes, for a request with a start; null: a session without one. */
+  const history: Record<string, Record<string, number | null>> = {};
   let treasury: string[] | 'timeout' = 'timeout';
   /** 10-year yields other than 4.00. */
   const yields: Record<string, string> = {};
@@ -108,7 +110,7 @@ async function main(): Promise<void> {
     const url = new URL(String(input));
     const last = decodeURIComponent(url.pathname.split('/').pop()!);
     const host = url.hostname === 'home.treasury.gov' ? 'treasury' : url.hostname.split('.').slice(-2, -1)[0]!;
-    const name = url.hostname.includes('yahoo') ? `${url.hostname.split('.')[0]} ${last}${url.searchParams.has('events') ? ' div' : ''}` : `${url.hostname.includes('twse') ? 'twse' : url.hostname.includes('tpex') ? 'tpex' : host} ${last}`;
+    const name = url.hostname.includes('yahoo') ? `${url.hostname.split('.')[0]} ${last}${url.searchParams.has('events') ? ' div' : url.searchParams.has('period1') ? ' closes' : ''}` : `${url.hostname.includes('twse') ? 'twse' : url.hostname.includes('tpex') ? 'tpex' : host} ${last}`;
     asked.push(name);
     if (!init?.signal) problems.push(`no time limit on ${url.href}`);
     if (down.has(name)) throw timeout();
@@ -120,6 +122,20 @@ async function main(): Promise<void> {
     if (last === 'TWT48U_ALL') return json(announced);
     if (url.hostname.includes('yahoo')) {
       if (url.searchParams.has('events')) return json({ chart: { result: [{}] } });
+      if (url.searchParams.has('period1')) {
+        const bars = Object.entries(history[last] ?? {}).map(([d, close]) => [RealDate.parse(`${d}T13:30:00Z`) / 1000, close === null ? null : Math.fround(close)] as const);
+        const within = bars.filter(([t]) => t >= Number(url.searchParams.get('period1')) && t <= clock / 1000);
+        const day = RealDate.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) / 1000;
+        return json({
+          chart: {
+            result: [{
+              meta: { gmtoffset: 0, currentTradingPeriod: { regular: { start: day + 13.5 * 3600, end: day + 20 * 3600 } } },
+              timestamp: within.map(([t]) => t),
+              indicators: { quote: [{ close: within.map(([, c]) => c) }] },
+            }],
+          },
+        });
+      }
       const q = yahoo[last];
       if (!q) return new Response('', { status: 404 });
       if (q === 'timeout') throw timeout();
@@ -470,6 +486,108 @@ async function main(): Promise<void> {
   expect('only that pair is asked for again', [fed(whole.asked), whole.r.fxQuotes.map((f) => [f.currency, f.rate]), whole.failed], [[FILE], [['EUR', '35.310000']], []]);
   expect('official only: nothing left to ask', fed((await go()).asked), []);
   process.env.FENHAO_UNOFFICIAL_QUOTES = 'yahoo,bluegamma,public';
+
+  // ---- whether a note's underlying has locked: from closes only, and not to be told while one is missing
+  const { accountPage } = await import('../src/web/pages3.js');
+  const { structuredPage } = await import('../src/web/pages5.js');
+  const { priceEditPage, structuredEditPage } = await import('../src/web/config-pages.js');
+  const { structuredNotes } = await import('../src/mcp/read.js');
+  const { backfillSecurity } = await import('../src/history.js');
+  // The exchange was closed on Friday 04-03. TOUCH closed at its level, to the cent, on 03-31 only; QUIET never did.
+  history.TOUCH = { '2026-03-27': 89, '2026-03-30': 90, '2026-03-31': 95.42, '2026-04-01': 91, '2026-04-02': 92, '2026-04-06': 93, '2026-04-07': 94 };
+  history.QUIET = { '2026-03-27': 89, '2026-03-30': 90, '2026-03-31': 91, '2026-04-01': 92, '2026-04-02': 93, '2026-04-06': 94, '2026-04-07': 95, '2026-04-08': 96, '2026-04-09': null, '2026-04-10': 97 };
+  const id = (d: DB, symbol: string) => (d.prepare('SELECT id FROM securities WHERE quote_symbol = ?').get(symbol) as { id: number }).id;
+  const store = (d: DB, symbol: string, date: string, price: number, source = 'yahoo') =>
+    void d.prepare('INSERT INTO security_prices (security_id, date, price, source) VALUES (?, ?, ?, ?)').run(id(d, symbol), date, String(price), source);
+  const closeOf = (symbol: string, date: string) => withDb((d) => d.prepare('SELECT price, source FROM security_prices WHERE security_id = ? AND date = ?').get(id(d, symbol), date));
+  const fcn = withDb((d) => {
+    const account = must(saveAccount(d, { name: 'FCN', currency: 'USD', assetClass: 'structured', initialBalance: '10000', confirmOpeningChange: true })).id!;
+    must(saveStructured(d, {
+      accountId: account, name: 'FCN', code: 'FC', kind: 'fcn', notional: '10000', unitSize: '10000', couponRate: '10', couponFrequency: '12', knockoutLevel: '100', conversionLevel: '60',
+      tradeDate: '2026-02-26', issueDate: '2026-02-27', firstCouponDate: '2026-03-30', observationStart: '2026-03-30', maturityDate: '2027-02-26',
+      underlyings: [{ name: 'Touch', symbol: 'TOUCH', initial: '95.42', date: '2026-02-26' }, { name: 'Quiet', symbol: 'QUIET', initial: '100', date: '2026-02-26' }],
+    }));
+    // What refreshes on some of the days left behind.
+    for (const x of ['2026-03-30', '2026-04-01', '2026-04-02']) store(d, 'TOUCH', x, history.TOUCH![x]!);
+    for (const x of ['2026-03-30', '2026-03-31', '2026-04-01', '2026-04-02']) store(d, 'QUIET', x, history.QUIET![x]!);
+    return account;
+  });
+  /** What an agent is told: knocked out, since when, and the days without a close. */
+  const lock = (symbol: string) =>
+    withDb((d) => {
+      const { fcns } = structuredNotes(d).data as { fcns: Array<{ underlyings: Array<{ symbol: string; knocked_out: boolean | null; knocked_out_on: string | null; days_without_close: string[] }> }> };
+      const u = fcns[0]!.underlyings.find((x) => x.symbol === symbol)!;
+      return [u.knocked_out, u.knocked_out_on, u.days_without_close];
+    });
+  /** The pages whose row of that underlying does not say so. */
+  const unsaid = (name: string, words: string) =>
+    withDb((d) => {
+      const pages = {
+        account: accountPage(d, new URLSearchParams({ id: String(fcn) })),
+        terms: structuredEditPage(d, new URLSearchParams({ account: String(fcn) })),
+        notes: structuredPage(d),
+      };
+      return Object.entries(pages).filter(([, html]) => !html.split('<tr').some((row) => row.includes(name) && row.includes(words))).map(([page]) => page);
+    });
+  const closes = async () => {
+    const r = await go();
+    return { asked: r.asked.filter((x) => x.endsWith(' closes')), failed: r.failed };
+  };
+
+  at('2026-04-07T02:00:00Z');
+  yahoo.TOUCH = { price: 93, at: '2026-04-06T20:00:00Z' };
+  yahoo.QUIET = { price: 94, at: '2026-04-06T20:00:00Z' };
+  down.add('query1 TOUCH closes');
+  expect('days without a close: one request per underlying', await closes(), { asked: ['query1 QUIET closes', 'query1 TOUCH closes'], failed: [`yahoo: ${SILENT}`] });
+  expect('the touching close is not here: that cannot be told', lock('TOUCH'), [null, null, ['2026-03-31', '2026-04-03']]);
+  expect('and every page says so', unsaid('Touch', '無法判斷：缺 03-31、04-03 的收盤價'), []);
+  expect('a day without a session is not missing', lock('QUIET'), [false, null, []]);
+  down.clear();
+  expect('only what failed is asked for again', await closes(), { asked: ['query1 TOUCH closes'], failed: [] });
+  expect('the close arrived: locked on its day', [lock('TOUCH'), closeOf('TOUCH', '2026-03-31')], [[true, '2026-03-31', []], { price: '95.42', source: 'yahoo-history' }]);
+  expect('and every page says so', unsaid('Touch', '已鎖定 2026-03-31'), []);
+  minutes(11);
+  expect('nothing is missing, so nothing is asked for', (await closes()).asked, []);
+
+  // QUIET trades above its level during the session and closes below it. The next refresh is a session later.
+  at('2026-04-07T15:00:00Z');
+  yahoo.QUIET = { price: 101, at: '2026-04-07T14:59:00Z', open: true };
+  await go();
+  expect('a price from an open session locks nothing', [lock('QUIET'), closeOf('QUIET', '2026-04-07')], [[false, null, []], { price: '101', source: 'yahoo' }]);
+  at('2026-04-09T02:00:00Z');
+  yahoo.QUIET = { price: 96, at: '2026-04-08T20:00:00Z' };
+  down.add('query1 QUIET closes');
+  await go();
+  expect('and is not the close of its day', [lock('QUIET'), unsaid('Quiet', '無法判斷：缺 04-07 的收盤價')], [[null, null, ['2026-04-07']], []]);
+  const listed = withDb((d) => priceEditPage(d, new URLSearchParams({ security: String(id(d, 'QUIET')) }))).split('<tr');
+  expect('nor listed as one', listed.filter((row) => row.includes('盤中價，不是收盤價')).map((row) => /\d{4}-\d\d-\d\d/.exec(row)?.[0]), ['2026-04-07']);
+  down.clear();
+  process.env.FENHAO_UNOFFICIAL_QUOTES = '';
+  expect('with Yahoo off it is not asked', (await closes()).asked, []);
+  process.env.FENHAO_UNOFFICIAL_QUOTES = 'yahoo,bluegamma,public';
+  await go();
+  expect('until the close replaces it', [lock('QUIET'), closeOf('QUIET', '2026-04-07')], [[false, null, []], { price: '95', source: 'yahoo-history' }]);
+
+  // A session Yahoo has no close for. TOUCH has gaps of its own by now, but it has locked.
+  at('2026-04-11T02:00:00Z');
+  yahoo.TOUCH = yahoo.QUIET = { price: 97, at: '2026-04-10T20:00:00Z' };
+  expect('a session without a close: asked for', (await closes()).asked, ['query1 QUIET closes']);
+  expect('and still missing', lock('QUIET'), [null, null, ['2026-04-09']]);
+  expect('not again within minutes', (await closes()).asked, []);
+  minutes(11);
+  expect('but later', (await closes()).asked, ['query1 QUIET closes']);
+  withDb((d) => store(d, 'QUIET', '2026-04-09', 96.5, 'user'));
+  expect('entered by hand', [lock('QUIET'), (await closes()).asked], [[false, null, []], []]);
+  at('2026-04-15T02:00:00Z');
+  expect('closes that are old: as of when', withDb((d) => accountPage(d, new URLSearchParams({ id: String(fcn) }))).includes('到 04-10 為止未鎖定'), true);
+
+  // The whole history, loaded during a session.
+  at('2026-04-08T15:00:00Z');
+  const d = open();
+  d.prepare('DELETE FROM security_prices WHERE security_id = ?').run(id(d, 'QUIET'));
+  await backfillSecurity(d, id(d, 'QUIET'));
+  d.close();
+  expect('the session that is not over has no close', [closeOf('QUIET', '2026-04-07'), closeOf('QUIET', '2026-04-08')], [{ price: '95', source: 'yahoo-history' }, undefined]);
 
   // The limit itself, on a real socket: headers arrive, the body never does.
   expect('time limit', FETCH_TIMEOUT_MS, 20_000);

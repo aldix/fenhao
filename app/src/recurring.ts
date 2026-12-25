@@ -71,13 +71,28 @@ const FREQ = new Map(FREQUENCIES.map((f) => [f.key, f]));
 
 export const freqLabel = (key: string): string => FREQ.get(key)?.label ?? key;
 
-export function addMonths(iso: string, n: number): string {
-  const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
+/** Goes by months, on its day of the month (scheduleDay). The others go by days. */
+const byMonths = (key: string): boolean => !!FREQ.get(key)?.months;
+
+/** `day`: of the month, where it is not the date's own; a shorter month ends before it. */
+export function addMonths(iso: string, n: number, day?: number): string {
+  const [y, m, own] = iso.split('-').map(Number) as [number, number, number];
   const t = y * 12 + (m - 1) + n;
   const yy = Math.floor(t / 12);
   const mm = (t % 12) + 1;
   const last = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
-  return `${yy}-${String(mm).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
+  return `${yy}-${String(mm).padStart(2, '0')}-${String(Math.min(day ?? own, last)).padStart(2, '0')}`;
+}
+
+/**
+ * The day of the month a schedule is for. Its template keeps the date that was
+ * typed, while `next_date` moves on and stops at the end of a shorter month: on
+ * February 28 that tells one due on the 31st from one due on the 28th. A next
+ * date on any other day was set since, and stands for itself.
+ */
+export function scheduleDay(nextDate: string, typed: string): number {
+  const day = Number(typed.slice(8));
+  return addMonths(nextDate, 0, day) === nextDate ? day : Number(nextDate.slice(8));
 }
 
 const addDays = (iso: string, n: number) => new Date(Date.parse(iso) + n * 86400_000).toISOString().slice(0, 10);
@@ -101,37 +116,29 @@ export function monthlyEquivalent(amount: D.Dec, frequency: string): D.Dec {
  * on the 25th; day-stepped ones advance by days. The previous version treated
  * every non-month frequency as one-off, so a weekly bill contributed a single
  * payment to a 45-day cash projection instead of six.
+ *
+ * `remaining`: payments left, counted from next_date. A 15-period rosca on its
+ * 14th instalment owes two more, not one a month until the heat death of the
+ * universe -- without this the cash projection and the monthly totals carry an
+ * obligation that has already ended. `day`: scheduleDay().
  */
 export function occurrences(
   nextDate: string,
   frequency: string,
   from: string,
   to: string,
-  cap = 400,
   remaining: number | null = null,
+  day?: number,
 ): string[] {
   const f = FREQ.get(frequency);
   const out: string[] = [];
-  let d = nextDate;
-  // Payments left, counted from next_date. A 15-period rosca on its 14th
-  // instalment owes two more, not one a month until the heat death of the
-  // universe -- without this the cash projection and the monthly totals carry
-  // an obligation that has already ended.
-  let left = remaining;
-  if (left !== null && left <= 0) return out;
-  // A bill whose next_date has slipped into the past still recurs; walk it
-  // forward rather than dropping it.
-  for (let k = 0; k < cap && d < from; k++) {
-    d = f?.months ? addMonths(nextDate, f.months * (k + 1)) : addDays(d, f?.days ?? 30);
-    if (left !== null && --left <= 0) return out;
-  }
-  for (let k = 0; k < cap; k++) {
+  // Each one is counted from next_date, not from the one before: that may have
+  // been cut short by its month. A next_date that has slipped into the past
+  // still recurs, and is walked forward rather than dropped.
+  for (let k = 0; k < Math.min(remaining ?? Infinity, 800); k++) {
+    const d = f?.months ? addMonths(nextDate, f.months * k, day) : addDays(nextDate, (f?.days ?? 30) * k);
     if (d > to) break;
     if (d >= from) out.push(d);
-    if (left !== null && --left <= 0) break;
-    const base = f?.months ? addMonths(d, f.months) : addDays(d, f?.days ?? 30);
-    if (base === d) break;
-    d = base;
   }
   return out;
 }
@@ -148,6 +155,8 @@ export interface Bill {
   id: number;
   origin: string;
   nextDate: string;
+  /** The day of the month it is for, also while nextDate is the last day of a shorter one (scheduleDay). */
+  day: number;
   frequency: string;
   automatic: boolean;
   /** Holding this distribution pays out of, when it is one. */
@@ -229,7 +238,7 @@ export function listBills(db: DB): Bill[] {
     .prepare(
       `SELECT b.id, b.origin, b.next_date, b.frequency, b.automatic, b.number_of_payments, b.currency AS billCurrency,
               b.security_id AS securityId,
-              t.id AS tid, t.type, t.amount, t.transfer_amount, t.comment,
+              t.id AS tid, t.date AS typed, t.type, t.amount, t.transfer_amount, t.comment,
               t.account_id, t.to_account_id, t.payee_id,
               a.name AS account, a.currency, ta.name AS toAccount, ta.currency AS toCurrency, ta.asset_class AS toClass,
               s.category_id, c.full_name AS category, p.name AS payee,
@@ -256,6 +265,7 @@ export function listBills(db: DB): Bill[] {
     billCurrency: string | null;
     securityId: number | null;
     tid: number;
+    typed: string;
     type: Bill['type'];
     amount: number;
     transfer_amount: number | null;
@@ -291,6 +301,7 @@ export function listBills(db: DB): Bill[] {
       id: r.id,
       origin: r.origin,
       nextDate: r.next_date,
+      day: byMonths(r.frequency) ? scheduleDay(r.next_date, r.typed) : Number(r.next_date.slice(8)),
       frequency: r.frequency,
       automatic: !!r.automatic,
       securityId: r.securityId,
@@ -445,14 +456,17 @@ export function saveBill(db: DB, input: BillInput): BillResult {
       const transferAmount = arrives?.minor ?? null;
       let id: number;
       let tid: number;
+      let typed = input.nextDate;
       if (input.id) {
-        const row = db.prepare('SELECT b.id, b.next_date, t.id AS tid FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE b.id = ?')
-          .get(input.id) as { id: number; next_date: string; tid: number } | undefined;
+        const row = db.prepare('SELECT b.id, b.next_date, b.frequency, t.id AS tid, t.date AS typed FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE b.id = ?')
+          .get(input.id) as { id: number; next_date: string; frequency: string; tid: number; typed: string } | undefined;
         if (!row) return { ok: false, error: t('找不到這筆週期收支') };
         const moved = movedOn(db, row.id, row.next_date, { rev: input.rev });
         if (moved) return { ok: false, error: moved };
         id = row.id;
         tid = row.tid;
+        // The date left as it was: still for the day it was for (scheduleDay), also every quarter from now on.
+        if (row.next_date === input.nextDate && byMonths(row.frequency) && byMonths(input.frequency)) typed = row.typed;
       } else {
         const nb = db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM bills').get() as { m: number };
         const nt = db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM transactions').get() as { m: number };
@@ -489,7 +503,7 @@ export function saveBill(db: DB, input: BillInput): BillResult {
            to_state = excluded.to_state, payee_id = excluded.payee_id, origin = excluded.origin`,
       ).run(
         tid,
-        input.nextDate,
+        typed,
         input.type,
         Number(amount),
         transferAmount === null ? null : Number(transferAmount),
@@ -536,13 +550,13 @@ export function skipBill(db: DB, id: number, seen: Seen = {}): BillResult & { re
   try {
     return db.transaction((): BillResult & { record?: number } => {
       const b = db
-        .prepare('SELECT next_date, frequency, number_of_payments AS n FROM bills WHERE id = ? AND EXISTS (SELECT 1 FROM transactions WHERE bill_id = bills.id)')
-        .get(id) as { next_date: string; frequency: string; n: number | null } | undefined;
+        .prepare('SELECT b.next_date, b.frequency, b.number_of_payments AS n, t.date AS typed FROM bills b JOIN transactions t ON t.bill_id = b.id WHERE b.id = ?')
+        .get(id) as { next_date: string; frequency: string; n: number | null; typed: string } | undefined;
       if (!b) return { ok: false, error: t('找不到這筆週期收支') };
       const refused = movedOn(db, id, b.next_date, seen) ?? (b.n !== null && b.n <= 0 ? finishedError() : null);
       if (refused) return { ok: false, error: refused };
       takeOver(db, id);
-      return { ok: true, id, record: advance(db, { id, nextDate: b.next_date, frequency: b.frequency, numberOfPayments: b.n }, 'skip', 0) };
+      return { ok: true, id, record: advance(db, { id, nextDate: b.next_date, day: scheduleDay(b.next_date, b.typed), frequency: b.frequency, numberOfPayments: b.n }, 'skip', 0) };
     }).immediate();
   } catch (e) {
     return { ok: false, error: writeError(e) };
@@ -575,8 +589,8 @@ export function returnPeriod(db: DB, record: number, returned = true): void {
 }
 
 /** Use one payment: the schedule goes on to its next date, and what it was is written down. */
-function advance(db: DB, b: Pick<Bill, 'id' | 'nextDate' | 'frequency' | 'numberOfPayments'>, kind: PostingRecord['kind'], entries: number): number {
-  const next = nextOccurrence(b.nextDate, b.frequency);
+function advance(db: DB, b: Pick<Bill, 'id' | 'nextDate' | 'day' | 'frequency' | 'numberOfPayments'>, kind: PostingRecord['kind'], entries: number): number {
+  const next = nextOccurrence(b.nextDate, b.frequency, b.day);
   const after = b.numberOfPayments === null ? null : b.numberOfPayments - 1;
   const id = recordPeriod(db, b.id, kind, b.nextDate, entries, { frequency: b.frequency, before: b.numberOfPayments, next, after });
   db.prepare('UPDATE bills SET next_date = ?, number_of_payments = ? WHERE id = ?').run(next, after, b.id);
@@ -752,7 +766,7 @@ export function duePosts(db: DB, opts: { today?: string; lookaheadDays?: number 
     const periodsDue =
       days > 0
         ? 1
-        : occurrences(b.nextDate, b.frequency, b.nextDate, on, 400, b.numberOfPayments).length;
+        : occurrences(b.nextDate, b.frequency, b.nextDate, on, b.numberOfPayments, b.day).length;
 
     // A hand-entered row for the same thing, same month, same direction, and a
     // similar amount is almost certainly this payment. The band matters: a
@@ -815,10 +829,10 @@ export function duePosts(db: DB, opts: { today?: string; lookaheadDays?: number 
   return out.sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
-/** Advance a date by one period of the given frequency. */
-export function nextOccurrence(date: string, frequency: string): string {
+/** Advance a date by one period of the given frequency. `day`: scheduleDay(). */
+export function nextOccurrence(date: string, frequency: string, day?: number): string {
   const f = FREQ.get(frequency);
-  return f?.months ? addMonths(date, f.months) : addDays(date, f?.days ?? 30);
+  return f?.months ? addMonths(date, f.months, day) : addDays(date, f?.days ?? 30);
 }
 
 /**

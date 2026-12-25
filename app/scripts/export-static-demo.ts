@@ -223,8 +223,9 @@ async function main(): Promise<void> {
         const recurring = pages.find(p => p.url === '/recurring')!.file;
         const badge = /<span class="navdot">(\d+)<\/span>/.exec(menuLink(recurring) ?? '')?.[1];
         const recurringHtml = await (await localFetch(`http://127.0.0.1:${a.port}${exportPrefix}${recurring}`)).text();
-        const due = /該過帳了（(\d+) 筆）/.exec(recurringHtml)?.[1];
-        if (!due || badge !== due) throw new Error(`Menu shows ${badge} due postings, the 週期 page ${due}`);
+        // 該過帳了（8 筆）, or 該過帳了（7 筆已到期、1 筆快到期）, or 快到期了（1 筆）.
+        const due = /<h2>(?:該過帳了|快到期了)（([^）]+)）/.exec(recurringHtml)?.[1]?.match(/\d+/g)?.reduce((n, x) => n + Number(x), 0);
+        if (!due || Number(badge) !== due) throw new Error(`Menu shows ${badge} due postings, the 週期 page ${due}`);
         // Dropping the delete buttons and their instructions leaves the facts beside them:
         // how many postings are listed out of how many, and how many entries each one wrote.
         const posted = /<section class="card" id="posted">.*?<\/section>/s.exec(recurringHtml)?.[0] ?? '';
