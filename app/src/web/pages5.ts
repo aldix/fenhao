@@ -18,6 +18,7 @@ import { card, clip, note } from './layout.js';
 import { structuredWithoutTerms } from './config-pages.js';
 import { couponCards } from './pages.js';
 import { N_, listSep, t, tc, tn } from '../i18n/index.js';
+import { ledgerToday } from '../today.js';
 
 const money = (d: D.Dec, dp = 0): string => D.format(d, dp);
 const pc = (d: D.Dec | null, dp = 1): string =>
@@ -191,7 +192,7 @@ function editList(db: DB): string {
 /* ------------------------------------------------------------------ 稅務試算 */
 
 export function taxPage(db: DB, q: URLSearchParams): string {
-  const thisYear = Number(new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 4));
+  const thisYear = Number(ledgerToday().slice(0, 4));
   const year = Number(q.get('year')) || thisYear;
   const people = Math.max(1, Math.min(10, Number(q.get('people')) || 1));
   const married = q.get('married') === '1';

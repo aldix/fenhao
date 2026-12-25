@@ -29,6 +29,7 @@
  */
 import type { DB } from './db.js';
 import * as D from './decimal.js';
+import { ledgerToday } from './today.js';
 
 export interface BaselineRow {
   account: string;
@@ -80,7 +81,7 @@ function balancesAt(db: DB, asOf: string): Map<string, D.Dec> {
  * the cut date. A closed month is a boundary nothing is still moving across, and
  * it matches the convention `actualCashflow` already uses.
  */
-function lastCompleteMonthEnd(today = new Date().toISOString().slice(0, 10)): string {
+function lastCompleteMonthEnd(today = ledgerToday()): string {
   const first = `${today.slice(0, 7)}-01`;
   return new Date(Date.parse(first) - 86400_000).toISOString().slice(0, 10);
 }

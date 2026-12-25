@@ -46,6 +46,7 @@ import { fetchBytes } from './market.js';
 import { errorText } from './sources.js';
 import { unzipEntry } from './unzip.js';
 import { N_, t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export type Direction = 'per-usd' | 'usd-per';
 
@@ -223,7 +224,7 @@ function startFor(db: DB, currency: string, from?: string): string {
     .get(currency, baseCurrency(db)) as { d: string | null };
   if (last.d) return shift(last.d, -REVISION_DAYS);
   const first = db.prepare('SELECT MIN(date) AS d FROM transactions WHERE bill_id IS NULL').get() as { d: string | null };
-  return first.d ? shift(first.d, -31) : shift(new Date().toISOString().slice(0, 10), -366);
+  return first.d ? shift(first.d, -31) : shift(ledgerToday(), -366);
 }
 
 /**

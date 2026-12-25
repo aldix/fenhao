@@ -28,6 +28,7 @@ import { rateLookup } from './networth.js';
 import { baseCurrency } from './base-currency.js';
 import { labelUnderRole, roleIds } from './roles.js';
 import { N_, t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 /** 財政部 2025 年度（115 年 5 月申報）綜所稅額度。 */
 export const TAX_TABLE = {
@@ -146,7 +147,7 @@ const OVERSEAS_LABEL: Record<string, string> = {
 export function taxEstimate(db: DB, input: TaxInput): TaxEstimate {
   const from = `${input.year}-01-01`;
   const to = `${input.year}-12-31`;
-  const asOf = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const asOf = ledgerToday();
   // Taiwan's income tax is assessed in TWD, so every figure here is TWD
   // whatever the ledger's base currency: X -> TWD is X -> base over TWD -> base
   // on the same date (identity on a TWD ledger).

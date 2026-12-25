@@ -20,6 +20,7 @@
 import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface CardTerms {
   accountId: number;
@@ -112,7 +113,7 @@ export function instalmentSchedule(
 }
 
 export function cardInstalments(db: DB, accountId?: number, today?: string): Instalment[] {
-  const now = today ?? new Date().toISOString().slice(0, 10);
+  const now = today ?? ledgerToday();
   const rows = db
     .prepare(`SELECT * FROM card_instalments ${accountId ? 'WHERE account_id = ?' : ''} ORDER BY purchase_date, id`)
     .all(...(accountId ? [accountId] : [])) as Array<{
@@ -359,7 +360,7 @@ export function saveCard(db: DB, input: SaveCardInput): { ok: boolean; error?: s
  * are historical and listing them would bury the ones that matter.
  */
 export function cardStatuses(db: DB, opts: { today?: string; all?: boolean } = {}): CardStatus[] {
-  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const today = opts.today ?? ledgerToday();
   const cutoff = `${Number(today.slice(0, 4)) - 1}${today.slice(4)}`;
 
   const rows = db

@@ -67,6 +67,8 @@
   "新增勾選的明細": "Add the ticked lines",
   "寫入這張卡的帳戶（收付款人 = 帳單說明），整批可撤銷。繳款不會出現在這裡：繳款要從銀行帳戶記。": "Written to this card’s account (payee = statement description); the batch can be undone. Payments do not appear here: record them from the bank account.",
   "帳單上的每一筆帳上都有了。": "Every line on the statement is in the ledger.",
+  "沒有要新增的明細；還沒對上的列在「需要處理」。": "Nothing to add; the lines that did not match are under “Needs attention”.",
+  "有卡片還沒對應帳戶，它的明細還沒跟帳上比對：先在「卡片對應的帳戶」選好帳戶並按「套用對應」。": "A card has no account yet, so its lines have not been compared with the ledger: choose the account under “Card accounts” and press “Apply mapping”.",
   "勾選要補記的；預設勾選的是帳單有、帳上確定沒有的": "Tick what to add; ticked by default are lines certainly missing from the ledger",
   "需要處理：{n} 筆": {
     "one": "Needs attention: {n}",

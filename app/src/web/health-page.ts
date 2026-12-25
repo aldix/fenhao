@@ -28,10 +28,9 @@ import { baseCurrency, setBaseCurrency } from '../base-currency.js';
 import { LOCALES, LOCALE_NAMES, N_, listSep, t, tc, tn } from '../i18n/index.js';
 import { ledgerLocale } from '../locale.js';
 import { setLedgerLocale } from '../init.js';
+import { ledgerToday as today } from '../today.js';
 
 const money = (d: D.Dec, dp = 2): string => D.format(d, dp);
-/** The server's local date: the day on the statement in front of the user, not UTC's. */
-const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 
 function table(head: string[], rows: string[][], aligns: string[] = []): string {
   return (

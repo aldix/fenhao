@@ -16,6 +16,7 @@ import * as D from './decimal.js';
 import { array, date, int, loadSeed, nullable, object, str, type Spec } from './seedfile.js';
 import { adopt, adoptedIds, APP_ID_FLOOR, attempt, FormError, nextAppId, parseDate, parseMinor, sourceOrDefault } from './edits.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface Property {
   id: number;
@@ -227,7 +228,7 @@ export function propertyValueAt(vals: Valuation[], asOf: string): { value: D.Dec
 
 /** Every property's value at `asOf`. Properties not yet acquired are omitted. */
 export function propertyValues(db: DB, asOf?: string): PropertyValue[] {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   const out: PropertyValue[] = [];
   for (const p of allProperties(db)) {
     if (on < p.acquired_date) continue;

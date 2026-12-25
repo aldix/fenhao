@@ -21,6 +21,7 @@ import { balanceAt, mortgageBalanceSeries, mortgageSeriesCurrency } from './mort
 import { propertyValues } from './property.js';
 import { baseCurrency } from './base-currency.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 
 const SHARE_SIGN: Record<string, number> = {
@@ -182,8 +183,8 @@ function netWorthUncached(db: DB, asOf?: string): NetWorth {
   // cut-off this page spent that money early -- less cash and less card debt
   // than the owner actually has. The total was unaffected (both sides of a transfer
   // cancel), which is precisely why it went unnoticed.
-  asOf = asOf ?? new Date().toISOString().slice(0, 10);
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  asOf = asOf ?? ledgerToday();
+  const on = asOf;
   const fx = fxTable(db, asOf);
   const cash = cashBalances(db, asOf);
   const shares = shareCounts(db, asOf);
@@ -385,6 +386,6 @@ export function rateLookup(db: DB): (currency: string, date: string) => D.Dec | 
 
 /** Net worth on a date (default today), cached until the ledger changes. */
 export function netWorthFrom(db: DB, asOf?: string): NetWorth {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   return ledgerMemo(db, `networth:${on}`, () => netWorthUncached(db, on));
 }

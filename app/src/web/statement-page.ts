@@ -448,6 +448,9 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
   const proposals = plan.lines.filter((p) => p.proposal);
   const attention = plan.lines.filter((p) => ['mismatch', 'payment-missing', 'instalment-unknown', 'unmapped'].includes(p.status));
   const done = plan.lines.filter((p) => !p.proposal && !attention.includes(p));
+  // Lines of a card without an account were compared with nothing: an empty list then says nothing.
+  const allClear = (text: string): string =>
+    `<p class="dim">${plan.lines.some((p) => p.status === 'unmapped') ? t('有卡片還沒對應帳戶，它的明細還沒跟帳上比對：先在「卡片對應的帳戶」選好帳戶並按「套用對應」。') : text}</p>`;
   const cats = (db.prepare('SELECT full_name FROM categories WHERE hidden = 0 AND parent_id IS NOT NULL ORDER BY full_name').all() as Array<{ full_name: string }>).map((r) => r.full_name);
 
   const addCard = card(
@@ -476,7 +479,7 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
           <div style="margin-top:12px"><button type="submit" class="primary"${pending.length ? ' disabled' : ''}>${t('新增勾選的明細')}</button>
             <span class="dim tiny">${t('寫入這張卡的帳戶（收付款人 = 帳單說明），整批可撤銷。繳款不會出現在這裡：繳款要從銀行帳戶記。')}</span></div>
         </form>`
-      : `<p class="dim">${t('帳單上的每一筆帳上都有了。')}</p>`,
+      : allClear(attention.length ? t('沒有要新增的明細；還沒對上的列在「需要處理」。') : t('帳單上的每一筆帳上都有了。')),
     t('勾選要補記的；預設勾選的是帳單有、帳上確定沒有的'),
   );
 
@@ -512,7 +515,7 @@ export function statementImportPage(db: DB, q: URLSearchParams): string {
           ]),
           ['', '', 'r', '', '', ''],
         )
-      : `<p class="dim">${t('帳單期間內帳上的每一筆都在帳單上。')}</p>`,
+      : allClear(t('帳單期間內帳上的每一筆都在帳單上。')),
     t('{from} → {to}，以帳單的正負號（消費為正）', { from: s.periodStart, to: s.closingDate }),
   );
 

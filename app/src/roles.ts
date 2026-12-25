@@ -26,6 +26,7 @@
  */
 import type { DB } from './db.js';
 import { t } from './i18n/index.js';
+import { ledgerToday as today } from './today.js';
 
 export type Role =
   | 'salary'
@@ -401,8 +402,6 @@ export interface RoleEditResult {
   ok: boolean;
   error?: string;
 }
-
-const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 
 export function assignRole(
   db: DB,

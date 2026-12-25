@@ -29,6 +29,7 @@ import { couponSteps, stepRateFor } from './bonds.js';
 import { accrual } from './rates.js';
 import { postingCategory, unmappedMessage } from './roles.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 /** Coupon dates on or before `to` and on or after `from`, counted back from maturity. */
 export function couponDates(maturity: string, frequency: number, from: string, to: string): string[] {
@@ -336,7 +337,7 @@ export function listCouponSkips(db: DB): CouponSkip[] {
 
 export function dueCoupons(db: DB, opts: { today?: string; lookaheadDays?: number } = {}): DueCoupon[] {
   const lags = creditLags(db);
-  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const today = opts.today ?? ledgerToday();
   const ahead = opts.lookaheadDays ?? 0;
   const horizon = new Date(Date.parse(today) + ahead * 86400_000).toISOString().slice(0, 10);
   const allSteps = couponSteps(db);
@@ -568,7 +569,7 @@ export function postCoupon(db: DB, input: PostCouponInput): PostCouponResult {
 
   if (gross === D.ZERO) {
     if (!given) return { ok: false, error: t('利息為 0 時請指定是哪一期') };
-    const today = new Date().toISOString().slice(0, 10);
+    const today = ledgerToday();
     if (given > input.date || given > today) return { ok: false, error: t('配息日還沒到') };
     const sched = schedules(db).find((x) => x.id === input.accountId);
     if (!sched?.dates(given, given).length) return { ok: false, error: t('{date} 不是這一檔排定的配息日', { date: given }) };

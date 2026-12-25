@@ -98,6 +98,7 @@ instance and is never committed.
   delete buttons of pages left open (`scripts/check-deletes.ts`: after the entry changed, after
   its id went to another one, twice, without the key that says what was shown; and with the id
   going to another entry before any one query of the page),
+  today's date in a time zone where it is not the UTC one (`scripts/check-today.ts`),
   the price of a fund buy entered by hand against the fund's own quote
   (`scripts/check-fund-price.ts`: asked before a row is written, confirmed for those figures and
   once, on the form, a posting and the agent tools),
@@ -197,7 +198,8 @@ See [`SECURITY.md`](SECURITY.md) for the threat model. Every request, before the
    Convert each row at its own date's rate.
 9. **Derived numbers keep their provenance** (`source` / `note` columns). Don't remove them.
 10. **One rule, one place.** When two pages need the same rule, extract it; a copied rule
-    drifts, and the copy that drifts is the one nobody checks.
+    drifts, and the copy that drifts is the one nobody checks. Today's date is `ledgerToday()`
+    (`src/today.ts`: the machine's own zone, or `TZ`), never the UTC date.
 11. **Schema changes are migrations.** Append to `MIGRATIONS` in `app/src/migrations.ts`
     (next version number, never edit or reorder a committed one, never edit the frozen
     `migrations/001-baseline.sql`); the version is `PRAGMA user_version` and `SCHEMA_VERSION`

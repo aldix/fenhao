@@ -136,15 +136,15 @@ function unusualAmount(db: DB, e: EntryInput, currency: string, magnitude: bigin
             `SELECT ABS(t.amount) AS m FROM transactions t
                JOIN transaction_splits s ON s.transaction_id = t.id
                JOIN accounts a ON a.id = t.account_id
-              WHERE s.category_id = ? AND a.currency = ? AND t.bill_id IS NULL AND t.date >= date('now', '-24 months')`,
+              WHERE s.category_id = ? AND a.currency = ? AND t.bill_id IS NULL AND t.date >= date(?, '-24 months')`,
           )
-          .all(e.categoryId, currency)
+          .all(e.categoryId, currency, today())
       : db
           .prepare(
             `SELECT ABS(t.amount) AS m FROM transactions t
-              WHERE t.account_id = ? AND t.type = ? AND t.bill_id IS NULL AND t.date >= date('now', '-24 months')`,
+              WHERE t.account_id = ? AND t.type = ? AND t.bill_id IS NULL AND t.date >= date(?, '-24 months')`,
           )
-          .all(e.accountId, e.type)
+          .all(e.accountId, e.type, today())
   ) as Array<{ m: number }>;
   if (rows.length < 3) return null;
   const max = BigInt(Math.max(...rows.map((r) => r.m)));

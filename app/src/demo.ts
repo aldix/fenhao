@@ -46,6 +46,7 @@ import { ledgerHome } from './seedfile.js';
 import { ledgerLocale } from './locale.js';
 import { isLocale, withLocale } from './i18n/index.js';
 import { starterName } from './init.js';
+import { ledgerToday } from './today.js';
 
 export interface DemoOptions {
   /** Last day of data (exclusive for scheduled posts). Default: today. */
@@ -171,7 +172,7 @@ export function generateDemo(db: DB, opts: DemoOptions = {}): DemoSummary {
 
 function writeDemo(db: DB, opts: DemoOptions): DemoSummary {
   assertDemoTarget(db, opts);
-  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const today = opts.today ?? ledgerToday();
   const years = opts.years ?? 10;
   const Y0 = Number(today.slice(0, 4)) - years;
   const START = `${Y0}-01-01`;

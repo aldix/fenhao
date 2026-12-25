@@ -21,6 +21,7 @@ import { investmentIncomeSql } from './income.js';
 import { cashBalances, fxTable, rateLookup } from './networth.js';
 import { allStructured } from './structured.js';
 import { roleIds } from './roles.js';
+import { ledgerToday } from './today.js';
 
 export interface CarryConfig {
   title: string;
@@ -87,7 +88,7 @@ export function carry(db: DB, cfg: CarryConfig | null = loadCarrySeed()): CarryR
   if (!cfg) return null;
   const loan = allLoans(db).find((l) => l.id === cfg.loanId);
   if (!loan) return null;
-  const asOf = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const asOf = ledgerToday();
   const since = loan.drawn_date ?? cfg.converted.date;
   const rate = rateLookup(db);
 

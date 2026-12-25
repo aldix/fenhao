@@ -25,6 +25,7 @@ import { open, type DB } from '../src/db.js';
 import { MIGRATIONS, SCHEMA_VERSION, userVersion } from '../src/migrations.js';
 import { backupDir } from '../src/paths.js';
 import { initDatabase } from '../src/init.js';
+import { ledgerToday } from '../src/today.js';
 import { saveAccount } from '../src/accounts.js';
 import { addEntry } from '../src/entry.js';
 import { exportJson, importJson } from '../src/export.js';
@@ -925,7 +926,7 @@ async function schedules(home: string, l: Locale, fail: (what: string) => void):
 
     // ---------------------------------------------------------------- the months ahead
     await step('the projection follows the schedule', async () => {
-      const today = new Date().toISOString().slice(0, 10), start = R.addMonths(today, 1).slice(0, 8) + '05';
+      const today = ledgerToday(), start = R.addMonths(today, 1).slice(0, 8) + '05';
       const b = monthly({ nextDate: start, comment: 'ahead', accountId: account('Projection Bank') });
       const payer = (db.prepare('SELECT account_id AS a FROM transactions WHERE bill_id = ?').get(b) as { a: number }).a;
       const ahead = () => upcomingFlows(db, 200).filter((f) => f.accountId === payer).map((f) => f.date);

@@ -23,6 +23,7 @@ import { dividendCalendar, type CalendarRow } from './dividends.js';
 import { dueCoupons, type DueCoupon } from './coupons.js';
 import { upcomingFlows } from './web/pages3.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface Shortfall {
   accountId: number;
@@ -73,8 +74,8 @@ export interface PendingActions {
  * Only cash accounts: a credit card going negative is what a credit card is for.
  */
 export function shortfalls(db: DB, days = 30): Shortfall[] {
-  const today = new Date().toISOString().slice(0, 10);
-  const horizon = new Date(Date.now() + days * 86400_000).toISOString().slice(0, 10);
+  const today = ledgerToday();
+  const horizon = new Date(Date.parse(today) + days * 86400_000).toISOString().slice(0, 10);
 
   // The opening balance must stop at today. `cashBalances(db)` has no date
   // bound, so it already includes rows dated in the future -- and card payments
@@ -366,8 +367,8 @@ function closingBefore(day: number, due: string): string {
 
 /** Card debits within `days` that could not be converted into the paying account's currency. */
 export function forecastGaps(db: DB, days = 30): ForecastGap[] {
-  const today = new Date().toISOString().slice(0, 10);
-  const horizon = new Date(Date.now() + days * 86400_000).toISOString().slice(0, 10);
+  const today = ledgerToday();
+  const horizon = new Date(Date.parse(today) + days * 86400_000).toISOString().slice(0, 10);
   return cardAutopayForecast(db, today, horizon).gaps;
 }
 
@@ -383,7 +384,7 @@ export function pendingActions(db: DB): PendingActions {
   const coupons = dueCoupons(db).filter((c) => c.days >= 0);
   const gaps = forecastGaps(db);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const dayGap = (d: string) => Math.round((Date.parse(d) - Date.parse(today)) / 86400_000);
   const candidates = [
     ...s.map((x) => x.days),

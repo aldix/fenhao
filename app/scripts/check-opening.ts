@@ -9,7 +9,7 @@ import { addEntry, deleteEntry } from '../src/entry.js';
 import { saveLoan, seedLoans } from '../src/loans.js';
 import { saveBill, postBill } from '../src/recurring.js';
 import { ledgerHealth } from '../src/health.js';
-import { loanAccountBalances, openingImportWarning, hasPastEntries, ledgerToday } from '../src/opening.js';
+import { loanAccountBalances, openingImportWarning, hasPastEntries } from '../src/opening.js';
 import { cashBalances } from '../src/networth.js';
 import { netWorthCurve } from '../src/curve.js';
 import { accountEditPage } from '../src/web/pages3.js';
@@ -86,7 +86,6 @@ export async function checkOpening(home: string, base: string): Promise<void> {
       if (previousHome === undefined) delete process.env.LEDGER_HOME; else process.env.LEDGER_HOME = previousHome;
       rmSync(seedHome, { recursive: true, force: true });
     }
-    assert.equal(ledgerToday(new Date('2026-11-14T00:30:00+08:00')), '2026-11-13');
     assert.equal(hasPastEntries(db, today), false);
 
     const loanWarnings = (date = today) => ledgerHealth(db, { today: date }).items.filter(i => i.key.startsWith('loan_balance:'));

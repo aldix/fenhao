@@ -33,6 +33,7 @@ import {
 } from './edits.js';
 import { SOFR_CMS_10Y } from './rates.js';
 import { t, tc } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface StructuredProduct {
   account_id: number;
@@ -257,7 +258,7 @@ export function underlyings(db: DB, p: StructuredProduct, observationStart: stri
     initial_date: string | null;
     initial_source: string | null;
   }>;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const started = today >= observationStart;
 
   return rows.map((r) => {

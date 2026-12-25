@@ -17,14 +17,9 @@ import { addEntry, payeeIdFor, resolveCategory, type EntryInput } from '../entry
 import { esc } from './charts.js';
 import { note } from './layout.js';
 import { t, tc } from '../i18n/index.js';
+import { ledgerToday } from '../today.js';
 
 type QuickType = 'expense' | 'income';
-
-/** The server's local date. The page script swaps in the phone's own date. */
-function localToday(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
 
 interface QuickAccount {
   id: number;
@@ -113,7 +108,7 @@ export function saveQuick(db: DB, form: URLSearchParams): QuickResult {
   try {
     db.transaction(() => {
       const input: EntryInput = {
-        date: form.get('date') || localToday(),
+        date: form.get('date') || ledgerToday(),
         type,
         accountId,
         amount: form.get('amount') ?? '',
@@ -221,7 +216,7 @@ ${
   <label class="f">${t('收付款人')}<input type="text" name="payee" list="q-payees" placeholder="${t('選填，可以打新的名字')}"
     value="${esc(q.get('payee') ?? '')}"></label>
   <div class="q-row">
-    <label class="f">${t('日期')}<input type="date" name="date" id="q-date" value="${esc(q.get('date') ?? localToday())}"${q.get('date') ? ' data-keep' : ''} required></label>
+    <label class="f">${t('日期')}<input type="date" name="date" id="q-date" value="${esc(q.get('date') ?? ledgerToday())}"${q.get('date') ? ' data-keep' : ''} required></label>
     <label class="f">${t('備註')}<input type="text" name="comment" placeholder="${t('選填')}" value="${esc(q.get('comment') ?? '')}"></label>
   </div>
   <button type="submit" class="primary q-save">${t('記下來')}</button>

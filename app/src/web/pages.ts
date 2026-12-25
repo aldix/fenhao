@@ -32,6 +32,7 @@ import { healthCard } from './health-page.js';
 import { ledgerHealth } from '../health.js';
 import { DISTRIBUTION_ROLES, isMapped, postingCategory, unmappedHtml, unmappedMessage, type Role } from '../roles.js';
 import { N_, jsMessages, listSep, t, tc, tn } from '../i18n/index.js';
+import { ledgerToday } from '../today.js';
 
 const pct = (d: D.Dec | null, dp = 1): string =>
   d === null ? '—' : (Number(D.toString(d, 6)) * 100).toFixed(dp) + '%';
@@ -243,7 +244,7 @@ export function dashboard(db: DB, q?: URLSearchParams): string {
     // 4-10 days old; say so rather than let it pass as today's.
     const info = fxDetail(db);
     const held = new Set(nw.positions.filter((p) => p.native !== D.ZERO).map((p) => p.currency));
-    const cutoff = new Date(Date.now() - 3 * 86400_000).toISOString().slice(0, 10);
+    const cutoff = new Date(Date.parse(ledgerToday()) - 3 * 86400_000).toISOString().slice(0, 10);
     const old = [...held]
       .filter((c) => c !== BASE)
       .map((c) => ({ c, r: info.get(c) }))
@@ -1484,7 +1485,7 @@ export function couponCards(db: DB, kind: 'bond' | 'structured', q?: URLSearchPa
   // Coupons whose date has passed with nothing booked. The contract amount is
   // prefilled and editable: an issuer may pay 255.20 against a contract
   // 255.00, and withholding tax is deducted at source and named nowhere in it.
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const due = dueCoupons(db, { lookaheadDays: 45 }).filter((c) => c.kind === kind);
   const banks = db
     .prepare(
@@ -1517,7 +1518,7 @@ export function couponCards(db: DB, kind: 'bond' | 'structured', q?: URLSearchPa
               ? `<span class="flag">${tn('預計入帳日已過 {n} 天', c.days)}</span>`
               : `<span class="dim">${tn('預計還有 {n} 天', -c.days)}</span>`,
             `<input form="cp${c.accountId}-${c.date}" type="date" name="date" value="${esc(
-              c.days >= 0 ? new Date().toISOString().slice(0, 10) : c.expected,
+              c.days >= 0 ? ledgerToday() : c.expected,
             )}" required>`,
             `<input form="cp${c.accountId}-${c.date}" type="text" name="fee" inputmode="decimal" value="0" style="width:5.5em">`,
             `<select form="cp${c.accountId}-${c.date}" name="toAccountId" required>` +
@@ -1709,7 +1710,7 @@ export function classPage(db: DB, q: URLSearchParams): string {
   // (a holding quoted only later takes its earliest quote, and says so), so it
   // agrees with the curve's month-end class by class. Today or later is just today.
   const raw = q.get('on') ?? '';
-  const on = isDate(raw) && raw < new Date().toISOString().slice(0, 10) ? raw : null;
+  const on = isDate(raw) && raw < ledgerToday() ? raw : null;
   const a = on ? computeAllocation(db, on, { earliestPrice: true }) : computeAllocation(db);
   const code = q.get('code') ?? '';
   const cls = a.byClass.find((c) => c.key === code);
@@ -1835,7 +1836,7 @@ export function incomePage(db: DB, q?: URLSearchParams): string {
   const cashFilter = q?.get('cash') === '1';
   const error = q?.get('error') ?? '';
   const posted = q?.get('posted') ?? '';
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const shown = events.filter(
     (e) =>
       (!monthFilter || e.date.slice(0, 7) === monthFilter) &&
@@ -1899,12 +1900,12 @@ ${(() => {
     .prepare(
       `SELECT a.id, a.name, COUNT(t.id) AS n FROM accounts a
          LEFT JOIN transactions t ON t.to_account_id = a.id AND t.type = 'transfer'
-              AND t.date >= date('now', '-3 years')
+              AND t.date >= date(?, '-3 years')
               AND EXISTS (SELECT 1 FROM accounts f WHERE f.id = t.account_id AND f.asset_class = 'equity')
         WHERE a.asset_class = 'cash' AND a.is_closed = 0 AND a.currency = 'TWD'
         GROUP BY a.id ORDER BY n DESC, a.name`,
     )
-    .all() as Array<{ id: number; name: string; n: number }>;
+    .all(ledgerToday()) as Array<{ id: number; name: string; n: number }>;
   const bankOptions = banks
     .map((b) => `<option value="${b.id}">${esc(b.name)}</option>`)
     .join('');
@@ -2101,7 +2102,7 @@ ${card(
 
 export function loansPage(db: DB, q?: URLSearchParams): string {
   const BASE = baseCurrency(db);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const loans = allLoans(db);
   // Per currency: adding a USD loan to a TWD one and calling the sum TWD is the
   // missing-FX-as-1:1 mistake rule 2 forbids.

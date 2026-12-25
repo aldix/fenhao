@@ -23,6 +23,7 @@ import { baseCurrency, DEFAULT_BASE } from './base-currency.js';
 import { setMeta } from './db.js';
 import { ledgerHome } from './paths.js';
 import { listSep, t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export const EXPORT_FORMAT = 'fenhao-ledger';
 export const EXPORT_FORMAT_VERSION = 1;
@@ -370,7 +371,7 @@ export function exportBeancount(db: DB): string {
   const out: string[] = [];
   const firstDate =
     (db.prepare('SELECT MIN(date) AS d FROM transactions WHERE bill_id IS NULL').get() as { d: string | null }).d ??
-    new Date().toISOString().slice(0, 10);
+    ledgerToday();
   const lastDate =
     (db.prepare('SELECT MAX(date) AS d FROM transactions WHERE bill_id IS NULL').get() as { d: string | null }).d ?? firstDate;
   const dayAfter = new Date(Date.parse(lastDate) + 86400_000).toISOString().slice(0, 10);

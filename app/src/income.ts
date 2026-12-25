@@ -22,6 +22,7 @@ import { accruedIncomeSql } from './insurance.js';
 import { accrual, accrualCoupon } from './rates.js';
 import { fxTable, rateLookup } from './networth.js';
 import { t, tn } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface IncomeEvent {
   date: string;
@@ -253,7 +254,7 @@ export function bondCouponForecast(events: IncomeEvent[]): Map<number, { total: 
 }
 
 export function incomeForecast(db: DB, months = 12): IncomeEvent[] {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const lags = creditLags(db);
   const horizon = addMonths(today, months);
   const fx = fxTable(db);

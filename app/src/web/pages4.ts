@@ -55,6 +55,7 @@ const num = (d: D.Dec) => Number(D.toString(d, 4));
 import { accountLink, card, clip, note, rowIcon, signClass } from './layout.js';
 import { scheduleShort, undoWords } from './delete-button.js';
 import { priceNote, priceQuestion } from './fund-price-note.js';
+import { ledgerToday } from '../today.js';
 
 const money = (d: D.Dec, dp = 0): string => D.format(d, dp);
 
@@ -169,7 +170,7 @@ export function recurringPage(db: DB, q: URLSearchParams, asked?: AskedPosting):
   const nameless = namelessBills(db);
   const fx = fxTable(db);
   const s = summarise(bills, fx);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const saved = q.get('saved');
   const error = q.get('error');
   const kept = q.get('kept');
@@ -188,7 +189,7 @@ export function recurringPage(db: DB, q: URLSearchParams, asked?: AskedPosting):
 
   // Sixty days is two full cycles of everything monthly, so a bill that lands
   // on the 25th shows up twice and the rhythm of the month is visible.
-  const horizon = new Date(Date.now() + 60 * 86400_000).toISOString().slice(0, 10);
+  const horizon = new Date(Date.parse(today) + 60 * 86400_000).toISOString().slice(0, 10);
   const upcoming = bills
     .flatMap((b) =>
       occurrences(b.nextDate, b.frequency, today, horizon, 400, b.numberOfPayments).map((date) => ({
@@ -570,6 +571,9 @@ ${(() => {
   const actualSpend = per(c.expense - c.mortgageInterest);
   return card(
     t('對照實際（過去 12 個月）'),
+    (c.unconverted.length
+      ? note(t('<b>這些數字不完整</b>：{list} 沒有匯率，該幣別的項目沒有計入合計。請先執行「更新報價」。', { list: c.unconverted.map(esc).join(listSep()) }))
+      : '') +
     table(
       [t('項目'), tn('{n} 個月合計', c.months), t('月均')],
       [
@@ -601,10 +605,13 @@ ${(() => {
             mortgage: money(per(c.mortgage + c.mortgageInterest)), debt: money(s.debt), inv: money(per(c.netInvested)), saving: money(s.saving),
           }) +
           t('<div>上表的收入含一次性項目（增貸、賣車、年終），所以月均會偏高。判斷經常性收支時，請把下面列出的大額項目自己扣掉。</div>') +
-          t('<div class="dim tiny">恆等式：收入 − 支出（含房貸利息）− 房貸還本 − 淨投入 = {net}，實際現金變化 {cash}，差 {gap}。那個差是匯率換算（交易用當日匯率、餘額用期末匯率）—— 只看{base}帳戶時差額為 {baseGap}', {
-            net: money(c.net), cash: money(c.cashChange), gap: money(c.gap), base: baseName(BASE), baseGap: money(c.baseOnlyGap),
-          }) +
-          `${c.baseOnlyGap === D.ZERO ? t('，算式本身無誤') : t('，算式有問題')}${t('。</div>')}`,
+          // Without a rate the difference is what was left out, not the conversion.
+          (c.unconverted.length
+            ? ''
+            : t('<div class="dim tiny">恆等式：收入 − 支出（含房貸利息）− 房貸還本 − 淨投入 = {net}，實際現金變化 {cash}，差 {gap}。那個差是匯率換算（交易用當日匯率、餘額用期末匯率）—— 只看{base}帳戶時差額為 {baseGap}', {
+                net: money(c.net), cash: money(c.cashChange), gap: money(c.gap), base: baseName(BASE), baseGap: money(c.baseOnlyGap),
+              }) +
+              `${c.baseOnlyGap === D.ZERO ? t('，算式本身無誤') : t('，算式有問題')}${t('。</div>')}`),
       ),
     t('{from} ~ {to} · 全部來自帳本，不是排程推算', { from: esc(c.from), to: esc(c.to) }),
     'actual',
@@ -662,7 +669,7 @@ export function recurringEditPage(db: DB, q: URLSearchParams): string {
   const id = Number(q.get('id') ?? 0);
   const error = q.get('error');
   const existing = id ? listBills(db).find((b) => b.id === id) : undefined;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const type = q.get('type') ?? existing?.type ?? 'expense';
 
   const accounts = db
@@ -817,7 +824,7 @@ export function cardsPage(db: DB, q: URLSearchParams): string {
   const BASE = baseCurrency(db);
   const all = q.get('all') === '1';
   const cards = cardStatuses(db, { all });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const saved = q.get('saved');
   const error = q.get('error');
 
@@ -970,7 +977,7 @@ export function cardEditPage(db: DB, q: URLSearchParams): string {
     .prepare("SELECT id, name, currency FROM accounts WHERE asset_class = 'cash' AND is_closed = 0 ORDER BY name")
     .all() as Array<{ id: number; name: string; currency: string }>;
   const plans = cardInstalments(db, c.accountId);
-  const today2 = new Date().toISOString().slice(0, 10);
+  const today2 = ledgerToday();
 
   return `
 <h1>${esc(c.name)}</h1>
@@ -1066,7 +1073,7 @@ ${note(
  */
 export function reportPage(db: DB, q: URLSearchParams): string {
   const BASE = baseCurrency(db);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const presetKey = q.get('preset');
   const preset = PRESETS.find((p) => p.key === presetKey);
   const iso = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);

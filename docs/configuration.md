@@ -17,6 +17,7 @@ All settings are environment variables. Everything Fenhao stores lives in one di
 | `FENHAO_OFFLINE` | unset | `1` makes every network request fail fast; refresh becomes a no-op |
 | `FENHAO_UNOFFICIAL_QUOTES` | (none) | Unofficial quote sources to enable, comma-separated: `yahoo`, `ft`, `public`, `bluegamma`, or `all`. See [Data sources](data-sources.md) |
 | `BACKUP_DIR` | `$LEDGER_HOME/backups` | Where `npm run backup` writes snapshots (30 kept) |
+| `TZ` | the machine's own (`compose.yaml`: `Asia/Taipei`) | Time zone whose date is "today": which entries already count, and the date a form proposes |
 | `DEMO_TODAY` | today | `YYYY-MM-DD` end date for `npm run demo` (same date, same data) |
 | `ACEMONEY_CURRENCIES` | macOS Wine install path | Path to AceMoney's `currencies.dat`, for the import tools |
 

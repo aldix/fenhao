@@ -22,6 +22,7 @@ import { attributedRows, distributionsByAccount } from './attribution.js';
 import { xirr } from './performance.js';
 import { propertyValueAt, type Valuation } from './property.js';
 import { t, tc } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface PolicyMark {
   account: string;
@@ -152,7 +153,7 @@ export interface PolicyValue {
  * ledger balance for those, which is what they did before this existed.
  */
 export function policyValues(db: DB, asOf?: string): PolicyValue[] {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   const out: PolicyValue[] = [];
   for (const a of db
     .prepare(
@@ -320,7 +321,7 @@ export interface PolicyPerformance {
  * return would be repeating the insurer's framing, not measuring the outcome.
  */
 export function policyPerformance(db: DB, asOf?: string): PolicyPerformance[] {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   const marks = new Map(policyValues(db, on).map((p) => [p.accountId, p]));
   const dist = distributionsByAccount(db);
 

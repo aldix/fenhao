@@ -19,6 +19,7 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { cashBalances, fxTable, latestPrices, shareCounts } from './networth.js';
 import { allStructured, periodCoupon, underlyings, type StructuredProduct, type Underlying } from './structured.js';
+import { ledgerToday } from './today.js';
 
 export interface NoteRisk {
   product: StructuredProduct;
@@ -123,7 +124,7 @@ export function conversionLoss(principal: D.Dec, ratio: D.Dec, conversionLevel: 
 }
 
 export function structuredRisk(db: DB, shocks = [0, -0.1, -0.2, -0.3, -0.4]): StructuredRisk {
-  const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const today = ledgerToday();
   const cash = cashBalances(db, today);
   const fx = fxTable(db);
   const notes: NoteRisk[] = [];

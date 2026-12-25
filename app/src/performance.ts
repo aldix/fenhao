@@ -17,6 +17,7 @@ import type { DB } from './db.js';
 import { bondMarketValues } from './bonds.js';
 import * as D from './decimal.js';
 import { cashBalances, latestPrices, rateLookup, shareCounts } from './networth.js';
+import { ledgerToday } from './today.js';
 
 
 export interface Flow {
@@ -414,7 +415,7 @@ export function positionDistributions(db: DB, asOf?: string): Map<number, Distri
 }
 
 export function positionPerformance(db: DB, asOf?: string): PositionPerformance[] {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   const flowsByAccount = positionFlows(db, asOf);
   const cash = cashBalances(db, asOf);
   const shares = shareCounts(db, asOf);

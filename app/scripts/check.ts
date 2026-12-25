@@ -48,6 +48,7 @@ import { runInNewContext } from 'node:vm';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routePaths, entityUrls } from './crawl-paths.js';
+import { ledgerToday } from '../src/today.js';
 
 const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -63,12 +64,12 @@ const fail = (msg: string) => {
 const ok = (msg: string) => console.log(`  ✓ ${msg}`);
 
 /**
- * Run `fn` with the clock at 04:00 UTC (noon in Taipei) on `iso`: Date.now() and new Date()
+ * Run `fn` with the clock at noon on `iso`, where the tests run: Date.now() and new Date()
  * only, until it returns or the promise it returns settles.
  */
 function withClock<T>(iso: string, fn: () => T): T {
   const Real = Date;
-  const at = Real.parse(`${iso}T04:00:00Z`);
+  const at = Real.parse(`${iso}T12:00:00`);
   class Fixed extends Real {
     constructor(...a: unknown[]) {
       if (a.length === 0) super(at);
@@ -797,7 +798,7 @@ async function demoIsolation(home: string, env: NodeJS.ProcessEnv): Promise<void
     const { hostname, searchParams } = new URL(String(input));
     requested.push(hostname);
     if (hostname === 'home.treasury.gov') {
-      const [year, today] = [searchParams.get('field_tdr_date_value')!, new Date().toISOString().slice(0, 10)];
+      const [year, today] = [searchParams.get('field_tdr_date_value')!, ledgerToday()];
       const rows = treasury.filter(([d]) => d.startsWith(year) && d <= today).map(([d, y]) => `${d.slice(5, 7)}/${d.slice(8)}/${year},${y}\n`);
       return rows.length ? new Response(`Date,"10 Yr"\n${rows.reverse().join('')}`) : new Response('not found', { status: 404 });
     }
@@ -998,6 +999,13 @@ async function csvImport(home: string): Promise<void> {
 async function statementImport(home: string, env: NodeJS.ProcessEnv, base: string): Promise<void> {
   console.log('\n▸ Card statements');
   const f0 = failures;
+  // Each request on a connection of its own: the server closes one that was idle while this
+  // process waited for the commands below, and the next request would still go out on it.
+  const fetch = (url: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set('connection', 'close');
+    return globalThis.fetch(url, { ...init, headers });
+  };
   const { existsSync, readdirSync, writeFileSync } = await import('node:fs');
   const D = await import('../src/decimal.js');
   const { open } = await import('../src/db.js');
@@ -1464,6 +1472,13 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
     const cliBad = spawnSync(join(APP, 'node_modules/.bin/tsx'), ['src/cli.ts', 'statement', badFile, '--account', String(cardA)], { cwd: APP, env, encoding: 'utf8' });
     if (cliBad.status === 0 || !cliBad.stderr.includes('華南帳單') || demo() !== before) fail(`refused HNCB in the CLI: ${cliBad.status} ${cliBad.stdout}${cliBad.stderr}`);
 
+    // Without an account nothing was compared yet, and neither list says that all is well.
+    const nf = new FormData();
+    nf.append('file', new Blob([F.hncbFixture()]), 'hncb.txt');
+    const nu = await fetch(`${base}/import/statement/upload`, { method: 'POST', body: nf, redirect: 'manual' });
+    const np = await (await fetch(base + nu.headers.get('location'))).text();
+    const said = ['還沒跟帳上比對', '帳單上的每一筆帳上都有了', '帳單期間內帳上的每一筆都在帳單上'].map((x) => np.split(x).length - 1).join();
+    if (said !== '2,0,0') fail(`HNCB without an account: "not compared", "every line is in the ledger", "every entry is on the statement" shown ${said} times, want 2,0,0`);
     const hf = new FormData();
     hf.append('file', new Blob([F.hncbFixture()]), 'hncb.txt');
     hf.append('account', String(cardA));
@@ -1478,6 +1493,7 @@ async function statementImport(home: string, env: NodeJS.ProcessEnv, base: strin
     if (hd.status !== 303 || !hb) return fail(`HNCB commit: ${hd.status} ${decodeURIComponent(hd.headers.get('location') ?? '')}`);
     const again = await (await fetch(`${base}/import/statement?s=${hs}&acct_0601=${cardA}&acct_0602=${cardA}`)).text();
     if (!again.includes('帳單有、帳本沒有：0 筆')) fail('HNCB after commit: lines still missing');
+    if (!again.includes('還沒對上的列在「需要處理」') || again.includes('帳單上的每一筆帳上都有了')) fail('HNCB after commit: the page says that every line is in the ledger, and the payment is not');
     const rerun = await post('/import/statement/commit', [['s', hs], ['acct_0601', String(cardA)], ['acct_0602', String(cardA)], ['take', '2'], ['cat_2', '']]);
     if (/done=/.test(rerun.headers.get('location') ?? '')) fail('HNCB: committing the same line twice was accepted');
     const hun = await post('/import/statement/undo', [['batch', String(hb)], ['back', '/import/statement']]);
@@ -3660,7 +3676,7 @@ async function mcpAgents(home: string, env: NodeJS.ProcessEnv, base: string): Pr
       // AI-07: an FCN with one unpriced leg sits out every stress row; the rest is the fully priced subset's loss.
       const priceAt = (db: ReturnType<typeof openDb>, symbol: string, price: string) => {
         const sid = (db.prepare('SELECT id FROM securities WHERE quote_symbol = ?').get(symbol) as { id: number }).id;
-        const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+        const day = ledgerToday();
         db.prepare('DELETE FROM security_prices WHERE security_id = ? AND date >= ?').run(sid, day);
         db.prepare("INSERT INTO security_prices (security_id, date, price, source) VALUES (?, ?, ?, 'check')").run(sid, day, price);
       };
@@ -3783,7 +3799,7 @@ async function mcpAgents(home: string, env: NodeJS.ProcessEnv, base: string): Pr
   const other = await httpClient(otherToken.token);
   try {
     const before = snapshot();
-    const entry = { type: 'expense', account: acc.name, amount: '123.45', date: new Date().toISOString().slice(0, 10), category: cat, payee: 'Check MCP Payee', memo: 'mcp check' };
+    const entry = { type: 'expense', account: acc.name, amount: '123.45', date: ledgerToday(), category: cat, payee: 'Check MCP Payee', memo: 'mcp check' };
     const p1 = await call(writer, 'propose_entry', entry);
     const d1 = p1.structuredContent as { draft_id: string; written: boolean; entries: Array<{ amount_stored: string }>; balances: Array<{ balance_before: string; balance_after: string }> };
     if (p1.isError || !d1?.draft_id) return fail(`propose_entry: ${JSON.stringify(p1).slice(0, 300)}`);
@@ -3991,7 +4007,7 @@ async function mcpChanges(writer: unknown, call: McpCall, refused: (c: any, name
     if (r.isError) fail(`${what}: undo ${(r.content ?? []).map((x) => x.text).join(' ').slice(0, 300)}`);
     return r.structuredContent as Data;
   };
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
 
   const twEquity = q<{ aid: number; sid: number; name: string }>(
     `SELECT t.account_id AS aid, tr.security_id AS sid, a.name FROM trades tr JOIN transactions t ON t.id = tr.transaction_id
@@ -4559,7 +4575,7 @@ async function structuredAndPriceForms(base: string, refs: SeedRefs): Promise<vo
   // ---- manual prices: the demo's manual fund.
   const fund = withDb((db) => db.prepare("SELECT id FROM securities WHERE quote_source = 'manual' ORDER BY id LIMIT 1").get() as { id: number } | undefined);
   if (!fund) return fail('demo ledger has no manual-quote security');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const before = withDb((db) => latestPrices(db, today).get(fund.id));
   const original = withDb((db) => db.prepare('SELECT * FROM security_prices WHERE security_id = ? ORDER BY date DESC LIMIT 1').get(fund.id) as Record<string, unknown>);
   const badP = await post('/prices/save', { securityId: String(fund.id), date: '2999-01-01', price: '12.5', source: 'kept' });
@@ -4978,6 +4994,7 @@ async function main(): Promise<void> {
     await sanity();
     await sourceGating();
     await (await import('./check-opening.js')).checkOpening(home, base);
+    (await import('./check-today.js')).checkToday(home);
     (await import('./check-fixed-ledger.js')).checkFixedLedger(home);
     (await import('./check-distributions.js')).checkDistributions(home);
     await (await import('./check-edits.js')).checkEdits(home, fail);
@@ -5525,8 +5542,8 @@ async function mortgageSpending(home: string): Promise<void> {
   }
 
   // 排程收支's comparison, in the window it reads (the last 12 whole months).
-  const now = new Date();
-  const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 5)).toISOString().slice(0, 10);
+  const [year, month] = ledgerToday().split('-').map(Number) as [number, number];
+  const lastMonth = new Date(Date.UTC(year, month - 2, 5)).toISOString().slice(0, 10);
   for (const shape of ['legs', 'bank'] as const) {
     const { db, bank, loan, role, add } = ledger(`recurring-${shape}`);
     try {
@@ -5550,6 +5567,27 @@ async function mortgageSpending(home: string): Promise<void> {
     }
   }
 
+  // A currency without a rate: the comparison says that it is incomplete, and does not call the
+  // difference a conversion. An account in it with nothing in it leaves nothing out.
+  {
+    const { db, bank, add } = ledger('recurring-no-rate');
+    try {
+      const usd = saveAccount(db, { name: 'Example USD bank', currency: 'USD', assetClass: 'cash', initialBalance: '0' });
+      if (!usd.ok || !usd.id) throw new Error(usd.error);
+      const says = () => {
+        const page = recurringPage(db, new URLSearchParams());
+        return [actualCashflow(db).unconverted.join(), page.includes('<b>這些數字不完整</b>：USD 沒有匯率'), page.includes('恆等式：')].join(' ');
+      };
+      add(lastMonth, 'expense', bank, '1200');
+      const whole = says();
+      add(lastMonth, 'expense', usd.id, '100');
+      const partial = says();
+      if (whole !== ' false true' || partial !== 'USD true false') fail(`排程收支 without a USD rate: "${whole}" before the USD entry, "${partial}" after it`);
+    } finally {
+      db.close();
+    }
+  }
+
   // Schedules and their postings in one ledger: food 1,200 and a mortgage paid
   // from the bank as two expense bills, principal 25,000 and interest 5,000,
   // each posted on schedule for the last 12 whole months. The mortgage bills
@@ -5559,7 +5597,7 @@ async function mortgageSpending(home: string): Promise<void> {
     const R = await import('../src/recurring.js');
     const { db, bank, role } = ledger('recurring-bills');
     try {
-      const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 12, 5)).toISOString().slice(0, 10);
+      const first = new Date(Date.UTC(year, month - 13, 5)).toISOString().slice(0, 10);
       const bill = (amount: string, categoryId: number | null) => {
         const r = R.saveBill(db, { type: 'expense', accountId: bank, amount, categoryId, nextDate: first, frequency: 'monthly' });
         if (!r.ok || !r.id) throw new Error(r.error);
@@ -6097,7 +6135,7 @@ async function structuredCoupons(home: string): Promise<void> {
     }
 
     // Pages: the bond page lists none of it; the structured page posts back to itself, amount editable.
-    const now = new Date().toISOString().slice(0, 10);
+    const now = ledgerToday();
     db.prepare("UPDATE structured_products SET first_coupon_date = ?, maturity_date = '2099-01-01' WHERE account_id = ?").run(now, fcn);
     const sHtml = couponCards(db, 'structured');
     const bHtml = couponCards(db, 'bond');
@@ -6515,7 +6553,7 @@ async function cardAutopayShortfall(home: string): Promise<void> {
   const { shortfalls, forecastGaps, pendingActions } = await import('../src/actions.js');
   const { cashForecast } = await import('../src/mcp/read.js');
   const D = await import('../src/decimal.js');
-  const day = (n: number) => new Date(Date.now() + n * 86400_000).toISOString().slice(0, 10);
+  const day = (n: number) => new Date(Date.parse(ledgerToday()) + n * 86400_000).toISOString().slice(0, 10);
   const offset = (iso: string, n: number) => new Date(Date.parse(iso) + n * 86400_000).toISOString().slice(0, 10);
   const today = day(0);
   const dueDay = Math.min(28, Number(day(10).slice(8)));

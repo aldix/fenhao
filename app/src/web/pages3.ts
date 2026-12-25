@@ -55,6 +55,7 @@ import { card, note, rowIcon, signClass } from './layout.js';
 import { deleteForm, scheduleNote, standingWords } from './delete-button.js';
 import { priceNote, priceQuestion } from './fund-price-note.js';
 import { N_, jsMessages, listSep, t, tc, tn } from '../i18n/index.js';
+import { ledgerToday } from '../today.js';
 
 const money = (d: D.Dec, dp = 0): string => D.format(d, dp);
 const num = (d: D.Dec) => Number(D.toString(d, 4));
@@ -132,8 +133,8 @@ export interface ScheduledFlow {
  */
 export function upcomingFlows(db: DB, days = 45): ScheduledFlow[] {
   const fx = fxTable(db);
-  const today = new Date().toISOString().slice(0, 10);
-  const horizon = new Date(Date.now() + days * 86400_000).toISOString().slice(0, 10);
+  const today = ledgerToday();
+  const horizon = new Date(Date.parse(today) + days * 86400_000).toISOString().slice(0, 10);
   const out: ScheduledFlow[] = [];
   for (const b of db
     .prepare(
@@ -446,9 +447,9 @@ export function accountsPage(db: DB, q: URLSearchParams): string {
   const dir = q.get('dir');
   const desc = dir === 'asc' ? false : dir === 'desc' ? true : defaultDesc[sortBy];
   // Anything touched inside a fortnight reads as "in use"; older dates dim.
-  const recentCut = new Date(Date.now() - 14 * 86400_000).toISOString().slice(0, 10);
+  const today = ledgerToday();
+  const recentCut = new Date(Date.parse(today) - 14 * 86400_000).toISOString().slice(0, 10);
   const fx = fxTable(db);
-  const today = new Date().toISOString().slice(0, 10);
   // Balances stop at today, the same as the account page. cashBalances(db) has no
   // date bound, and card debits are often pre-entered the moment the statement
   // arrives, so a bank account holding 1,000 read -9,000 in this column -- a
@@ -470,7 +471,7 @@ export function accountsPage(db: DB, q: URLSearchParams): string {
   const mortMarks = mortgageMarks(db);
   const polMarks = new Map([...policyMarks(db), ...pensionMarks(db), ...mortMarks]);
   const flows = upcomingFlows(db, 45);
-  const in30 = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
+  const in30 = new Date(Date.parse(today) + 30 * 86400_000).toISOString().slice(0, 10);
 
   const accounts = db
     .prepare(
@@ -929,7 +930,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
   // debit dated next week was already subtracted. This is the same trap
   // actions.ts documents for the shortfall walk; the walk was fixed, this number
   // was the one left.
-  const asOf = new Date().toISOString().slice(0, 10);
+  const asOf = ledgerToday();
   const cash = cashBalances(db, asOf).get(id) ?? D.ZERO;
   const cashScheduled = cashBalances(db).get(id) ?? D.ZERO;
   const scheduled = db
@@ -1075,7 +1076,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
   // re-priced since; on a transaction-only axis the line simply stopped, years
   // and a large amount short of where the holding actually is.
   const firstMonth = [...monthlyCash.keys(), ...tradeRows.map((r) => r.date.slice(0, 7))].sort()[0];
-  const nowMonth = new Date().toISOString().slice(0, 7);
+  const nowMonth = ledgerToday().slice(0, 7);
   const months: string[] = [];
   if (firstMonth) {
     const step = (ym: string) => {
@@ -1335,7 +1336,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
   // Above this many marks the series is a daily feed and only recent years fit
   // on a chart; below it, every point is worth showing.
   const DENSE_POINTS = 60;
-  const fiveYearsAgo = new Date(Date.now() - 5 * 365.25 * 86400_000).toISOString().slice(0, 10);
+  const fiveYearsAgo = new Date(Date.parse(ledgerToday()) - 1826 * 86400_000).toISOString().slice(0, 10);
   const shift = (iso: string, months: number) => {
     const d = new Date(iso);
     d.setMonth(d.getMonth() + months);
@@ -1372,7 +1373,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
     { key: 'max', label: t('全部'), months: null },
   ];
   const range = q.get('range') ?? '5y';
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const rangeChips = (anchorId: string): string =>
     `<div class="ranges">` +
     RANGES.map(
@@ -1519,7 +1520,7 @@ export function accountPage(db: DB, q: URLSearchParams): string {
   // the same test 結構型商品 uses to drop an exited note -- the terms stay readable.
   const spNextCoupon = (() => {
     if (!sp) return null;
-    const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const today = ledgerToday();
     return (cashBalances(db, today).get(sp.account_id) ?? D.ZERO) > D.ZERO ? nextCouponDate(sp, today) : null;
   })();
   const spCard = sp
@@ -2299,7 +2300,7 @@ export function newEntryPage(db: DB, q: URLSearchParams, refused?: RefusedEntry,
   // this account holds, and flips the income/expense radio to match.
   const preAccount = Number(q.get('account') ?? 0) || null;
   const preTrade = TRADE_KINDS[q.get('trade') ?? ''] ? q.get('trade') : null;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   // A new entry can arrive filled in by the link, like /quick: ?amount=&category=&payee=&date=&comment=.
   const preDate = q.get('date') ?? '';
 
@@ -2799,7 +2800,7 @@ ${(() => {
   const hidden = leaves.filter((c) => c.hidden);
   const visible = leaves.length - hidden.length;
   const cut = (years: number) => {
-    const d = new Date();
+    const d = new Date(ledgerToday());
     d.setFullYear(d.getFullYear() - years);
     const iso = d.toISOString().slice(0, 10);
     // Mirrors hideStaleCategories, which skips app-made ones -- otherwise the

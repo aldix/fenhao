@@ -9,7 +9,7 @@
  * `disabledNeeds`, `possibleDuplicates`, `amountDrifts`, `duePosts`,
  * `unmappedRoles`) and links to the page where it is fixed.
  */
-import { ledgerToday, loanAccountBalances } from './opening.js';
+import { loanAccountBalances } from './opening.js';
 import { ledgerMemo } from './memo.js';
 import { MIN_PASSCODE_LENGTH, passcodeStatus } from './passcode.js';
 import type { DB } from './db.js';
@@ -27,6 +27,7 @@ import { UNCATEGORISED } from './report.js';
 import { adjustmentIds } from './insurance.js';
 import { baseCurrency, fxHistoryGaps, type FxGap } from './base-currency.js';
 import { listSep, t, tn } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export type HealthStatus = 'ok' | 'warn' | 'fail' | 'info';
 

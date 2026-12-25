@@ -3,6 +3,7 @@ import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { BALANCE_AT_SQL } from './baseline.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export function openingMinor(raw: string): number {
   const s = raw.trim().replace(/[, ]/g, '');
@@ -19,8 +20,6 @@ export function loanAccountBalances(db: DB, date: string) {
     FROM accounts a WHERE EXISTS (SELECT 1 FROM loans l WHERE l.account_id = a.id) ORDER BY a.id`)
     .all(date, date) as Array<{ id: number; name: string; currency: string; initial_balance: number; minor: number }>);
 }
-/** Match the UTC ledger day used by valuations and health. */
-export function ledgerToday(now = new Date()): string { return now.toISOString().slice(0, 10); }
 export function hasPastEntries(db: DB, today = ledgerToday()): boolean {
   return !!db.prepare('SELECT 1 FROM transactions WHERE bill_id IS NULL AND date < ? LIMIT 1').get(today);
 }

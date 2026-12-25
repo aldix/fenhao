@@ -16,5 +16,6 @@
 | `FENHAO_OFFLINE` | 未設定 | 設成 `1` 時所有網路請求立即失敗，更新報價不做任何事 |
 | `FENHAO_UNOFFICIAL_QUOTES` | （無） | 要啟用的非官方報價來源，以逗號分隔：`yahoo`、`ft`、`public`、`bluegamma`，或 `all`。見[資料來源](data-sources.md) |
 | `BACKUP_DIR` | `$LEDGER_HOME/backups` | `npm run backup` 的快照位置（保留 30 份） |
+| `TZ` | 這台機器的時區（`compose.yaml` 設為 `Asia/Taipei`） | 「今天」以哪個時區的日期為準：哪些分錄已經計入、表單預填哪一天 |
 | `DEMO_TODAY` | 今天 | `npm run demo` 的結束日期 `YYYY-MM-DD`（同一天產生同一份資料） |
 | `ACEMONEY_CURRENCIES` | macOS Wine 安裝路徑 | AceMoney 的 `currencies.dat` 路徑，匯入工具使用 |

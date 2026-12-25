@@ -127,7 +127,6 @@ function heldSecurityIds(db: DB): Set<number> {
 /** `force` asks every source again, even for what arrived a few minutes ago. */
 export async function refresh(opts: { verbose?: boolean; all?: boolean; force?: boolean } = {}): Promise<RefreshResult> {
   const db: DB = open();
-  const today = new Date().toISOString().slice(0, 10);
   const failed: RefreshResult['failed'] = [];
   const disabled: RefreshResult['disabled'] = [];
   const skip = (source: UnofficialSource, subject: string) => {

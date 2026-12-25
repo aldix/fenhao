@@ -29,6 +29,7 @@ import { roleAssignments, roleIds } from './roles.js';
 import { investmentIncomeSql } from './income.js';
 import { positionPerformance } from './performance.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export type Scope = 'cashflow' | 'all';
 
@@ -491,6 +492,8 @@ export interface ActualCashflow {
    * a judgement, and the page should not make it silently.
    */
   oneOffs: Array<{ date: string; label: string; amount: D.Dec; kind: 'income' | 'expense' }>;
+  /** Currencies without a rate: their entries and balances are in none of these figures. */
+  unconverted: string[];
 }
 
 /**
@@ -509,7 +512,7 @@ export function actualCashflow(
   opts: { months?: number; today?: string; oneOffOver?: string } = {},
 ): ActualCashflow {
   const months = opts.months ?? 12;
-  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const today = opts.today ?? ledgerToday();
   // Whole months only, ending with the last complete one.
   const to = addDays(`${today.slice(0, 7)}-01`, -1);
   const [ty, tm] = to.slice(0, 7).split('-').map(Number) as [number, number];
@@ -518,9 +521,13 @@ export function actualCashflow(
   const threshold = D.parse(opts.oneOffOver ?? '500000');
 
   const rate = rateLookup(db);
+  const unconverted = new Set<string>();
   const conv = (minor: number, cur: string, date: string) => {
     const r = rate(cur, date);
-    return r === null ? D.ZERO : D.mul(D.fromMinor(minor), r);
+    if (r !== null) return D.mul(D.fromMinor(minor), r);
+    // An account that is empty on both ends of the period leaves nothing out.
+    if (minor !== 0) unconverted.add(cur);
+    return D.ZERO;
   };
 
   let income = D.ZERO;
@@ -653,7 +660,7 @@ export function actualCashflow(
 
   return {
     from, to, months, income, expense, mortgage, mortgageInterest, netInvested, net, cashChange,
-    gap: net - cashChange, baseOnlyGap, oneOffs,
+    gap: net - cashChange, baseOnlyGap, oneOffs, unconverted: [...unconverted],
   };
 }
 

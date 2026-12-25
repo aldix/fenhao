@@ -15,6 +15,7 @@ import { entryGroup, fromBill, groupKey, isImported, rememberDeletion, removeRow
 import { ownUid, undoPlan, unpostBill, type UndoChoice } from './recurring.js';
 import * as D from './decimal.js';
 import { N_, listSep, t, tn } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 /** AceMoney ids are in the tens of thousands; nothing here can reach this. */
 export const APP_ID_BASE = 1_000_000;
@@ -524,14 +525,14 @@ export function repeatTemplates(db: DB, opts: { accountId?: number; limit?: numb
            LEFT JOIN categories c ON c.id = s.category_id
            LEFT JOIN payees p ON p.id = t.payee_id
           WHERE t.type = 'expense' AND t.bill_id IS NULL AND a.is_closed = 0
-            AND t.date >= date('now', '-24 months')
+            AND t.date >= date(?, '-24 months')
             AND (? IS NULL OR t.account_id = ?)
        )
        SELECT id, date, account, account_id AS accountId, category, payee, comment, amount, currency, uses
          FROM recent WHERE rn = 1 AND uses >= 2
         ORDER BY uses DESC, date DESC LIMIT ?`,
     )
-    .all(opts.accountId ?? null, opts.accountId ?? null, limit) as Template[];
+    .all(ledgerToday(), opts.accountId ?? null, opts.accountId ?? null, limit) as Template[];
 }
 
 /** AceMoney payee ids are small; app-made ones start here, like categories. */
@@ -562,10 +563,10 @@ export function frequentCategories(db: DB, limit = 12): Array<{ id: number; name
          FROM transaction_splits s
          JOIN categories c ON c.id = s.category_id
          JOIN transactions t ON t.id = s.transaction_id
-        WHERE t.type = 'expense' AND t.date >= date('now', '-18 months')
+        WHERE t.type = 'expense' AND t.date >= date(?, '-18 months')
         GROUP BY c.id ORDER BY n DESC LIMIT ?`,
     )
-    .all(limit) as Array<{ id: number; name: string; n: number }>;
+    .all(ledgerToday(), limit) as Array<{ id: number; name: string; n: number }>;
 }
 
 /**

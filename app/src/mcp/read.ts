@@ -35,6 +35,7 @@ import { accrual, accrualCoupon } from '../rates.js';
 import { bondAccountsWithoutTerms, bondMissing, bondTotals, bondViews } from '../bonds.js';
 import { computeAllocation, fxSensitivity } from '../allocation.js';
 import { sourceEnabled } from '../sources.js';
+import { ledgerToday as today } from '../today.js';
 
 /** A bad argument or a refused request: reported to the agent, not a server fault. */
 export class InputError extends Error {
@@ -54,7 +55,7 @@ export const qty = (d: D.Dec): string => {
   return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
 };
 const fmt = (d: D.Dec): string => D.format(d, 0);
-export const today = (): string => new Date().toISOString().slice(0, 10);
+export { today };
 
 function isoDate(v: string | undefined, what: string): string | undefined {
   if (v === undefined || v === '') return undefined;
@@ -541,9 +542,9 @@ export function ledgerHealth(db: DB): ToolResult {
     .prepare(
       `SELECT (SELECT COUNT(*) FROM accounts) AS accounts,
               (SELECT COUNT(*) FROM transactions WHERE bill_id IS NULL) AS entries,
-              (SELECT MAX(date) FROM transactions WHERE bill_id IS NULL AND date <= date('now')) AS last_entry`,
+              (SELECT MAX(date) FROM transactions WHERE bill_id IS NULL AND date <= ?) AS last_entry`,
     )
-    .get() as { accounts: number; entries: number; last_entry: string | null };
+    .get(today()) as { accounts: number; entries: number; last_entry: string | null };
   const baseline = b
     ? {
         status: b.mismatched.length || b.missing.length ? 'changed' : 'ok',

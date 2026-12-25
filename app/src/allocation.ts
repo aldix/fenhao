@@ -22,6 +22,7 @@ import { pensionMarks } from './pension.js';
 import { allLoans, outstanding } from './loans.js';
 import { propertyValues } from './property.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface Exposure {
   key: string;
@@ -166,7 +167,7 @@ function rank(items: Array<Omit<Exposure, 'share'>>, denom: D.Dec): Exposure[] {
 }
 
 function computeAllocationUncached(db: DB, asOf?: string, opts: AllocationOptions = {}): Allocation {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   const fx = fxTable(db, asOf);
   const rates = fxDetail(db, asOf);
   const cash = cashBalances(db, asOf);
@@ -497,7 +498,7 @@ export function fxSensitivity(a: Allocation, base: string): FxSensitivity {
 
 /** Allocation by class and holding (cached until the ledger changes). */
 export function computeAllocation(db: DB, asOf?: string, opts: AllocationOptions = {}): Allocation {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   return ledgerMemo(db, `allocation:${asOf ?? ''}:${on}:${opts.earliestPrice ? 'earliest' : ''}`, () =>
     computeAllocationUncached(db, asOf, opts),
   );

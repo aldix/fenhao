@@ -27,6 +27,7 @@ import * as D from './decimal.js';
 import { fetchBytes } from './market.js';
 import { fetchInTime, isInventedSeries, requireSource, errorText } from './sources.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export const SOFR_CMS_10Y = 'USD_SOFR_CMS_10Y';
 
@@ -122,7 +123,7 @@ export function parseTreasuryCsv(text: string, year: number, today: string): Rat
  * 10Y constant-maturity Treasury, daily from `from` on, from the Treasury itself (the
  * Fed's DGS10 series is this column). One request per calendar year.
  */
-export async function fetchTreasury10Y(from: string, today = new Date().toISOString().slice(0, 10)): Promise<RatePoint[]> {
+export async function fetchTreasury10Y(from: string, today = ledgerToday()): Promise<RatePoint[]> {
   const out: RatePoint[] = [];
   const thisYear = Number(today.slice(0, 4));
   const newYear = today.slice(5) <= '01-07';
@@ -450,7 +451,7 @@ export function accrual(
   opts: { series?: string; strike: string; firstCoupon: string; frequency: number; today?: string },
 ): Accrual {
   const series = opts.series ?? SOFR_CMS_10Y;
-  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const today = opts.today ?? ledgerToday();
   const strike = D.parse(opts.strike);
   const { start, end } = couponPeriod(opts.firstCoupon, opts.frequency, today);
 

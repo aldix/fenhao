@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ledgerToday } from '../src/today.js';
 const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Paths from the ROUTES table, read from the source so a new page is never left out. */
@@ -17,7 +18,7 @@ export async function entityUrls(dbPath?: string): Promise<string[]> {
   const db = open(dbPath);
   try {
     const ids = (sql: string) => (db.prepare(sql).all() as Array<{ v: string | number }>).map((r) => String(r.v));
-    const year = new Date().toISOString().slice(0, 4);
+    const year = ledgerToday().slice(0, 4);
     const tx = ids('SELECT MAX(id) AS v FROM transactions WHERE bill_id IS NULL');
     // The entry form says something else for each kind of row: by type and trade, alone, first or
     // later in a group, posted by a bill or not, in one category or several.

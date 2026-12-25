@@ -37,6 +37,7 @@ import { checkAttribution } from './attribution.js';
 import { checkPolicyIdentity, policyPerformance } from './insurance.js';
 import { baseCurrency, baseName, setBaseCurrency } from './base-currency.js';
 import { ledgerEnvPrefix } from './ledger-env.js';
+import { ledgerToday } from './today.js';
 
 /**
  * One line from the terminal without echoing it, or the first line of stdin
@@ -315,7 +316,7 @@ async function main(): Promise<void> {
 
     case 'loans': {
       const db = open();
-      const asOf = new Date().toISOString().slice(0, 10);
+      const asOf = ledgerToday();
       // Per currency: a sum across currencies would be a missing-FX-as-1:1 figure.
       const owedBy = new Map<string, D.Dec>();
       const row = (label: string, value: string) => `  ${pad(label, 14)}${value}`;

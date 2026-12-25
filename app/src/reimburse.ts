@@ -21,6 +21,7 @@ import * as D from './decimal.js';
 import { fxTable } from './networth.js';
 import { baseCurrency } from './base-currency.js';
 import { roleIds, unmappedMessage, isMapped, type Role } from './roles.js';
+import { ledgerToday } from './today.js';
 
 
 export interface ClaimItem {
@@ -70,7 +71,7 @@ export interface ClaimStatus {
  * the company never paid it, the hotel did.
  */
 export function claimStatus(db: DB, from = '2026-01-01', today?: string): ClaimStatus {
-  const now = today ?? new Date().toISOString().slice(0, 10);
+  const now = today ?? ledgerToday();
   const fx = fxTable(db);
   const BASE = baseCurrency(db);
   const unconverted = new Set<string>();

@@ -149,6 +149,7 @@ import {
   writeStagedMeta,
   undoBatch,
 } from '../csv-import.js';
+import { ledgerToday } from '../today.js';
 
 type Handler = (db: ReturnType<typeof open>, q: URLSearchParams) => string;
 
@@ -1201,7 +1202,7 @@ export function start(port = Number(process.env.PORT ?? 4321)): void {
             : download.format === 'csv'
               ? exportTransactionsCsv(db)
               : exportBeancount(db);
-        const name = `fenhao-${new Date().toISOString().slice(0, 10)}${download.format === 'csv' ? '-transactions' : ''}.${download.ext}`;
+        const name = `fenhao-${ledgerToday()}${download.format === 'csv' ? '-transactions' : ''}.${download.ext}`;
         res.writeHead(200, {
           'content-type': download.type,
           'content-disposition': `attachment; filename="${name}"`,

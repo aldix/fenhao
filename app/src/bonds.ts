@@ -33,6 +33,7 @@ import {
   trimDec,
 } from './edits.js';
 import { t, tc } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface BondTerms {
   account_id: number;
@@ -403,7 +404,7 @@ export function yieldToMaturity(
 }
 
 export function bondViews(db: DB, asOf?: string): BondView[] {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   const rows = db
     .prepare(
       `SELECT b.*, a.name AS account, a.currency,
@@ -563,7 +564,7 @@ export interface BondRefreshResult {
 }
 
 export async function refreshBondPrices(db: DB, log?: RunLog): Promise<BondRefreshResult> {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const rows = db
     .prepare('SELECT b.account_id, b.quote_url, b.market_price, b.market_price_date, a.name FROM bond_terms b JOIN accounts a ON a.id = b.account_id')
     .all() as Array<{ account_id: number; quote_url: string | null; market_price: string | null; market_price_date: string | null; name: string }>;

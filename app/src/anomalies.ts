@@ -18,6 +18,7 @@ import { getMeta, setMeta } from './db.js';
 import * as D from './decimal.js';
 import { listBills, saveBill, type Bill } from './recurring.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface AmountDrift {
   bill: Bill;
@@ -149,7 +150,7 @@ export function possibleDuplicates(db: DB, days = 60): Duplicate[] {
          JOIN accounts ac ON ac.id = a.account_id
         WHERE a.bill_id IS NULL AND b.bill_id IS NULL AND a.from_bill IS NULL AND b.from_bill IS NULL
           AND COALESCE(a.comment, '') <> ''
-          AND a.date >= date('now', ?)
+          AND a.date >= date(?, ?)
           AND NOT EXISTS (SELECT 1 FROM trades WHERE transaction_id IN (a.id, b.id))
           AND (SELECT COUNT(*) FROM transactions x
                 WHERE x.account_id = a.account_id AND x.amount = a.amount AND x.bill_id IS NULL
@@ -157,7 +158,7 @@ export function possibleDuplicates(db: DB, days = 60): Duplicate[] {
                   AND x.date BETWEEN date(a.date, '-365 days') AND date(a.date, '+365 days')) = 2
         ORDER BY a.date DESC`,
     )
-    .all(`-${days} days`) as Array<{
+    .all(ledgerToday(), `-${days} days`) as Array<{
     aid: number;
     adate: string;
     bid: number;

@@ -25,6 +25,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LEGACY_DB, open, type DB } from '../src/db.js';
 import { initDatabase } from '../src/init.js';
+import { ledgerToday } from '../src/today.js';
 import { saveAccount } from '../src/accounts.js';
 import { saveSecurity } from '../src/securities.js';
 import { addEntry, createCategory, resolveCategory } from '../src/entry.js';
@@ -759,7 +760,7 @@ async function corrections(home: string, l: Locale, fail: (what: string) => void
       assert.equal(count(), n + 2, 'the buy and its cash');
       assert.equal((await page('/new')).value('accountId'), String(acc.second));
       const copy = await page(`/new?from=${h.buy}`);
-      assert.deepEqual([copy.value('date'), copy.value('fundingAccountId'), copy.value('amount')], [new Date().toISOString().slice(0, 10), String(acc.second), '5020']);
+      assert.deepEqual([copy.value('date'), copy.value('fundingAccountId'), copy.value('amount')], [ledgerToday(), String(acc.second), '5020']);
     });
     await step('a new trade is not paid from an account in another currency', async () => {
       const why = en ? /\(TWD, USD\), and the converted amount is not known. Choose “No funding”/ : /（TWD、USD），程式不知道換匯後的金額。資金來源請選「不撥款」/;

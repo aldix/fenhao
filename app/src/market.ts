@@ -16,6 +16,7 @@
  */
 import { t } from './i18n/index.js';
 import { errorText, fetchInTime, isTimeout, requireSource } from './sources.js';
+import { ledgerToday } from './today.js';
 
 const JSON_HEADERS: Record<string, string> = { Accept: 'application/json' };
 
@@ -244,7 +245,7 @@ export async function fetchYahoo(symbol: string): Promise<Quote> {
   const offset = Number(meta.gmtoffset ?? 0);
   const date = epoch
     ? new Date((epoch + offset) * 1000).toISOString().slice(0, 10)
-    : new Date().toISOString().slice(0, 10);
+    : ledgerToday();
   const regular = (meta.currentTradingPeriod as { regular?: { start?: number; end?: number } } | undefined)?.regular;
   const nowSec = Date.now() / 1000;
   const intraday = !!(regular?.start && regular?.end && nowSec >= regular.start && nowSec < regular.end);
@@ -281,14 +282,14 @@ export async function fetchFt(symbol: string): Promise<Quote> {
   const price = m ? cleanNumber(m[2]) : null;
   if (!price) throw new Error(`no NAV on FT tearsheet for ${symbol}`);
   const asOf = /As of ([A-Z][a-z]{2} \d{1,2} \d{4})/.exec(html);
-  const date = asOf ? new Date(`${asOf[1]} UTC`).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const date = asOf ? new Date(`${asOf[1]} UTC`).toISOString().slice(0, 10) : ledgerToday();
   const title = /<title>(.*?),\s*[^,]*summary<\/title>/s.exec(html);
   return { price, date, currency: m?.[1], name: title?.[1]?.trim() };
 }
 
 /** Rate for 1 unit of `base` expressed in `quote`, via Yahoo's FX pairs (opt-in). */
 export async function fetchFx(base: string, quote: string): Promise<Quote> {
-  if (base === quote) return { price: '1', date: new Date().toISOString().slice(0, 10) };
+  if (base === quote) return { price: '1', date: ledgerToday() };
   requireSource('yahoo');
   const symbol = base === 'USD' ? `${quote}=X` : `${base}${quote}=X`;
   return fetchYahoo(symbol);

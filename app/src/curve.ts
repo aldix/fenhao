@@ -20,6 +20,7 @@ import { pensionMarks } from './pension.js';
 import { bondMarketValues } from './bonds.js';
 import { propertyValues } from './property.js';
 import { baseCurrency } from './base-currency.js';
+import { ledgerToday } from './today.js';
 
 const SHARE_SIGN: Record<string, number> = {
   buy: 1,
@@ -114,7 +115,7 @@ function monthEnds(from: string, to: string): string[] {
 }
 
 function computeNetWorthCurve(db: DB, opts: { to?: string } = {}): CurvePoint[] {
-  const to = opts.to ?? new Date().toISOString().slice(0, 10);
+  const to = opts.to ?? ledgerToday();
 
   const accounts = new Map<number, { currency: string; assetClass: string; initial: D.Dec }>();
   for (const a of db.prepare('SELECT id, currency, asset_class, initial_balance FROM accounts').all() as Array<{
@@ -334,6 +335,6 @@ function computeNetWorthCurve(db: DB, opts: { to?: string } = {}): CurvePoint[] 
 
 /** Month-end net worth from the first entry to `to` (cached until the ledger changes). */
 export function netWorthCurve(db: DB, opts: { to?: string } = {}): CurvePoint[] {
-  const to = opts.to ?? new Date().toISOString().slice(0, 10);
+  const to = opts.to ?? ledgerToday();
   return ledgerMemo(db, `curve:${to}`, () => computeNetWorthCurve(db, { to }));
 }

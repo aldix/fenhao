@@ -28,6 +28,7 @@ import { investmentIncomeSql } from './income.js';
 import { rateLookup } from './networth.js';
 import { postingCategory, roleIds, unmappedMessage } from './roles.js';
 import { listSep, t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 /** AceMoney's bill ids are two digits; nothing it produces can reach this. */
 export const APP_BILL_BASE = 900_000;
@@ -738,7 +739,7 @@ export interface DuePost {
 export function duePosts(db: DB, opts: { today?: string; lookaheadDays?: number } | string = {}): DuePost[] {
   // The old signature took a date string; keep it working.
   const o = typeof opts === 'string' ? { today: opts } : opts;
-  const on = o.today ?? new Date().toISOString().slice(0, 10);
+  const on = o.today ?? ledgerToday();
   const ahead = o.lookaheadDays ?? 0;
   const horizon = new Date(Date.parse(on) + ahead * 86400_000).toISOString().slice(0, 10);
   const out: DuePost[] = [];
@@ -1618,7 +1619,7 @@ export interface ExpectedInvestmentIncome {
 
 export function expectedInvestmentIncome(db: DB, months = 12): ExpectedInvestmentIncome {
   const rate = rateLookup(db);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ledgerToday();
   const caveats: string[] = [];
 
   const bonds: ExpectedIncomeLine[] = [];
@@ -1707,9 +1708,9 @@ export function expectedInvestmentIncome(db: DB, months = 12): ExpectedInvestmen
          JOIN accounts a ON a.id = t.account_id
         WHERE ${investmentIncomeSql(db)}
           AND a.asset_class NOT IN ('bond', 'insurance', 'rosca')
-          AND t.date > date('now', '-${months} months')`,
+          AND t.date > date(?, '-${months} months')`,
     )
-    .all() as Array<{ acct: string; cur: string; cls: string; minor: number; date: string; swept: number }>;
+    .all(ledgerToday()) as Array<{ acct: string; cur: string; cls: string; minor: number; date: string; swept: number }>;
 
   const totals = new Map<string, { sum: D.Dec; largest: D.Dec }>();
   const unpriced = new Set<string>();

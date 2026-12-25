@@ -27,6 +27,7 @@ import * as D from './decimal.js';
 import { array, date, dec, hasSeed, int, loadSeed, object, str, type Spec } from './seedfile.js';
 import { adopt, adoptedIds, attempt, FormError, parseDate, parseDecimal, parseInteger, sourceOrDefault, trimDec } from './edits.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface PensionStatement {
   account: string;
@@ -174,7 +175,7 @@ export interface PensionValue {
  * for each month rather than today's figure smeared backwards.
  */
 export function pensionValues(db: DB, asOf?: string): PensionValue[] {
-  const on = asOf ?? new Date().toISOString().slice(0, 10);
+  const on = asOf ?? ledgerToday();
   const out: PensionValue[] = [];
   // The latest statement on or before `on`, per account. Before the first
   // statement there is nothing to say; the ledger walk stands.

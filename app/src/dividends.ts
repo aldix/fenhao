@@ -31,6 +31,7 @@ import { sleep } from './market.js';
 import { APP_ID_BASE } from './entry.js';
 import { postingCategory, unmappedMessage } from './roles.js';
 import { t } from './i18n/index.js';
+import { ledgerToday } from './today.js';
 
 export interface DividendEvent {
   securityId: number;
@@ -436,7 +437,7 @@ export interface CalendarRow {
  * the estimate believable.
  */
 export function dividendCalendar(db: DB, opts: { from?: string; to?: string; today?: string } = {}): CalendarRow[] {
-  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const today = opts.today ?? ledgerToday();
   const from = opts.from ?? `${Number(today.slice(0, 4)) - 1}-01-01`;
   const to = opts.to ?? `${Number(today.slice(0, 4)) + 1}-06-30`;
   const { perSecurity, overall } = payLags(db);

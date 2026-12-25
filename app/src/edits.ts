@@ -30,6 +30,7 @@
 import type { DB } from './db.js';
 import * as D from './decimal.js';
 import { t } from './i18n/index.js';
+import { ledgerToday as today } from './today.js';
 
 export type SeedModule = 'loans' | 'property' | 'insurance' | 'pension' | 'bonds' | 'structured' | 'manual-prices';
 
@@ -61,9 +62,7 @@ export function nextAppId(db: DB, table: 'loans' | 'properties'): number {
   return Math.max(APP_ID_FLOOR, (r.m ?? APP_ID_FLOOR - 1) + 1);
 }
 
-export function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+export { today };
 
 /** What a figure typed into a form says about where it came from, when the user says nothing. */
 export function userSource(on = today()): string {

@@ -274,7 +274,9 @@ the gap had gone unnoticed. Rules that came out of it:
 
 - Closed means "not in use", not "empty". Closed accounts with a balance count.
 - Future-dated entries (a card payment recorded when the statement arrives) are excluded
-  from "now".
+  from "now". Which day it is comes from `ledgerToday()` (`today.ts`) everywhere: the date in the
+  machine's own time zone, or in `TZ`'s. The UTC date is still yesterday's in Taipei until eight
+  in the morning (`scripts/check-today.ts`).
 - Market value from a quote applies **from the quote date onwards** only (see §8).
 
 ### Balance assertions: the ledger against the bank
@@ -1403,7 +1405,7 @@ export). `SCHEMA_VERSION` is the last migration's version and is the one number 
 
 | Area | Files |
 |---|---|
-| Foundation | `decimal.ts`, `db.ts`, `migrations.ts` (+ `migrations/*.sql`), `paths.ts`, `seedfile.ts`, `offline.ts`, `init.ts`, `base-currency.ts` |
+| Foundation | `decimal.ts`, `db.ts`, `migrations.ts` (+ `migrations/*.sql`), `paths.ts`, `seedfile.ts`, `offline.ts`, `init.ts`, `base-currency.ts`, `today.ts` |
 | UI language | `i18n/index.ts` (`t`, `tn`, `tc`, `N_`, request locale), `i18n/catalog.ts`, `i18n/en/*.json`, `locale.ts` (`meta.ui_locale`), `../scripts/i18n.ts` |
 | Entry and editing | `entry.ts`, `entry-group.ts` (rows that are one act), `edit-policy.ts` (what may change, and the change), `fund-price.ts` (a fund buy against the fund's quote), `accounts.ts`, `securities.ts`, `search.ts` |
 | Import | `seed.ts`, `import-ledger.ts`, `import-numbers.ts`, `corrections.ts`, `brokers.ts` (SinoPac PDFs), `csv-import.ts`, `book-import.ts` + `book-file.ts` + `qif.ts` + `gnucash.ts` + `xml.ts` (QIF / GnuCash), `statements/*.ts` + `statement-import.ts` + `pdf.ts` (card statements), `../tools/*.py` |
